@@ -18,18 +18,18 @@ type Claims struct {
 	Subject, Issuer, TokenID, SessionID string
 	Audience                            []string
 	ExpiresAt, IssuedAt, NotBefore      time.Time
-	SessionExpiresAt                   time.Time
+	SessionExpiresAt                    time.Time
 }
 
 // Pair intentionally excludes credentials from default JSON and log formatting.
 // Use Response explicitly when producing an authenticated token endpoint response.
 type Pair struct {
-	AccessToken                       string    `json:"-"`
-	RefreshToken                      string    `json:"-"`
+	AccessToken                       string `json:"-"`
+	RefreshToken                      string `json:"-"`
 	AccessExpiresAt, RefreshExpiresAt time.Time
 }
 
-func (p Pair) String() string { return "jwt.Pair{credentials: [REDACTED]}" }
+func (p Pair) String() string   { return "jwt.Pair{credentials: [REDACTED]}" }
 func (p Pair) GoString() string { return p.String() }
 func (p Pair) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("credentials", "[REDACTED]"),
@@ -48,8 +48,8 @@ func (p Pair) Response() TokenResponse {
 	return TokenResponse{p.AccessToken, p.RefreshToken, p.AccessExpiresAt, p.RefreshExpiresAt}
 }
 
-func (TokenResponse) String() string { return "jwt.TokenResponse{credentials: [REDACTED]}" }
-func (r TokenResponse) GoString() string { return r.String() }
+func (TokenResponse) String() string         { return "jwt.TokenResponse{credentials: [REDACTED]}" }
+func (r TokenResponse) GoString() string     { return r.String() }
 func (r TokenResponse) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
 type SubjectResolver[T any] interface {

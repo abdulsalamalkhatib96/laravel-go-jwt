@@ -30,10 +30,10 @@ type Config struct {
 	TrustProfileID                               string
 	Issuer, Audience, Algorithm, Type, ActiveKID string
 	AccessTTL, RefreshTTL, ClockSkew             time.Duration
-	OperationTimeout                            time.Duration
-	MaxTokenBytes, MaxRefreshRotations          int
-	RequireSessionID                            bool
-	RevocationMode                              RevocationMode
+	OperationTimeout                             time.Duration
+	MaxTokenBytes, MaxRefreshRotations           int
+	RequireSessionID                             bool
+	RevocationMode                               RevocationMode
 }
 
 func DefaultConfig(issuer, audience string) Config {
