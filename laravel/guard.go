@@ -13,27 +13,37 @@ import (
 // Guard resolves an active user only after cryptographic verification.
 // Return nil,nil from the resolver for disabled or nonexistent users.
 // Install on stateless API routes with auth.Via(Guard(service,resolver)).
-func Guard[T any](service *jwt.Service,resolver jwt.SubjectResolver[T]) func(*web.Request)(*T,error){
-	return func(r *web.Request)(*T,error){
-		if service==nil || resolver==nil{return nil,unavailable()}
-		raw,err:=service.BearerToken(r.Header.Values("Authorization"))
-		if err!=nil{return nil,nil}
-		claims,err:=service.Verify(r.Context(),raw)
-		if err!=nil{
-			if jwt.IsCredentialError(err){return nil,nil}
-			if r.Context().Err()!=nil{return nil,r.Context().Err()}
-			return nil,unavailable()
+func Guard[T any](service *jwt.Service, resolver jwt.SubjectResolver[T]) func(*web.Request) (*T, error) {
+	return func(r *web.Request) (*T, error) {
+		if service == nil || resolver == nil {
+			return nil, unavailable()
 		}
-		user,err:=resolver.Resolve(r.Context(),claims.Subject)
-		if err!=nil{
-			if r.Context().Err()!=nil{return nil,r.Context().Err()}
+		raw, err := service.BearerToken(r.Header.Values("Authorization"))
+		if err != nil {
+			return nil, nil
+		}
+		claims, err := service.Verify(r.Context(), raw)
+		if err != nil {
+			if jwt.IsCredentialError(err) {
+				return nil, nil
+			}
+			if r.Context().Err() != nil {
+				return nil, r.Context().Err()
+			}
+			return nil, unavailable()
+		}
+		user, err := resolver.Resolve(r.Context(), claims.Subject)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return nil, r.Context().Err()
+			}
 			// Resolver errors are infrastructure errors, not invalid credentials.
-			return nil,unavailable()
+			return nil, unavailable()
 		}
-		return user,nil
+		return user, nil
 	}
 }
 
-func unavailable()error{
-	return &web.Error{Status:http.StatusServiceUnavailable,Message:"Authentication unavailable.",Err:errors.New("jwt: authentication dependency unavailable")}
+func unavailable() error {
+	return &web.Error{Status: http.StatusServiceUnavailable, Message: "Authentication unavailable.", Err: errors.New("jwt: authentication dependency unavailable")}
 }

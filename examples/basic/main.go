@@ -13,21 +13,36 @@ import (
 	"github.com/abdulsalamalkhatib96/laravel-go-jwt/store/memory"
 )
 
-func main(){
-	ctx:=context.Background()
-	pub,priv,err:=ed25519.GenerateKey(rand.Reader)
-	if err!=nil{log.Fatal("key generation failed")}
-	cfg:=jwt.DefaultConfig("demo-issuer","demo-api")
-	cfg.ActiveKID="demo";cfg.RevocationMode=jwt.Online
-	ring,err:=jwt.NewKeyring(cfg.Algorithm,map[string]crypto.PublicKey{"demo":pub})
-	if err!=nil{log.Fatal(err)}
-	service,err:=jwt.New(cfg,jwt.WithSigner(priv),jwt.WithKeys(ring),jwt.WithStore(memory.New()))
-	if err!=nil{log.Fatal(err)}
-	pair,err:=service.IssuePair(ctx,"demo-user")
-	if err!=nil{log.Fatal(err)}
-	claims,err:=service.Verify(ctx,pair.AccessToken)
-	if err!=nil{log.Fatal(err)}
-	if _,err=service.Rotate(ctx,pair.RefreshToken);err!=nil{log.Fatal(err)}
-	if err=service.RevokeSession(ctx,claims.SessionID);err!=nil{log.Fatal(err)}
+func main() {
+	ctx := context.Background()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		log.Fatal("key generation failed")
+	}
+	cfg := jwt.DefaultConfig("demo-issuer", "demo-api")
+	cfg.ActiveKID = "demo"
+	cfg.RevocationMode = jwt.Online
+	ring, err := jwt.NewKeyring(cfg.Algorithm, map[string]crypto.PublicKey{"demo": pub})
+	if err != nil {
+		log.Fatal(err)
+	}
+	service, err := jwt.New(cfg, jwt.WithSigner(priv), jwt.WithKeys(ring), jwt.WithStore(memory.New()))
+	if err != nil {
+		log.Fatal(err)
+	}
+	pair, err := service.IssuePair(ctx, "demo-user")
+	if err != nil {
+		log.Fatal(err)
+	}
+	claims, err := service.Verify(ctx, pair.AccessToken)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err = service.Rotate(ctx, pair.RefreshToken); err != nil {
+		log.Fatal(err)
+	}
+	if err = service.RevokeSession(ctx, claims.SessionID); err != nil {
+		log.Fatal(err)
+	}
 	fmt.Println("Issued, verified, rotated and revoked session; no tokens printed.")
 }

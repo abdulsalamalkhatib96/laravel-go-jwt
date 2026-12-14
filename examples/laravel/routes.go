@@ -12,16 +12,17 @@ import (
 	"go.laravel.com/web"
 )
 
-type User struct{ID string}
-func(u User)AuthIdentifier()string{return u.ID}
-func(u User)AuthPassword()string{return ""}
-func(u User)AuthRememberToken()string{return ""}
+type User struct{ ID string }
+
+func (u User) AuthIdentifier() string    { return u.ID }
+func (u User) AuthPassword() string      { return "" }
+func (u User) AuthRememberToken() string { return "" }
 
 // Routes expects an application-owned resolver that checks active status.
 // Never substitute a resolver that trusts arbitrary subject strings.
-func Routes(service *jwt.Service,findActive func(context.Context,string)(*User,error))func(*routing.Router,*config.Config){
-	return func(route *routing.Router,_ *config.Config){
-		route.Middleware(auth.Via(adapter.Guard(service,jwt.ResolverFunc[User](findActive)))).Get("/me",func(r *web.Request)*web.Response{
+func Routes(service *jwt.Service, findActive func(context.Context, string) (*User, error)) func(*routing.Router, *config.Config) {
+	return func(route *routing.Router, _ *config.Config) {
+		route.Middleware(auth.Via(adapter.Guard(service, jwt.ResolverFunc[User](findActive)))).Get("/me", func(r *web.Request) *web.Response {
 			return web.JSON(auth.User[User](r.Context()))
 		})
 	}

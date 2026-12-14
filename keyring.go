@@ -50,18 +50,26 @@ type Keyring struct {
 }
 
 func NewKeyring(algorithm string, keys map[string]crypto.PublicKey) (*Keyring, error) {
-	if len(keys) == 0 || len(keys) > 64 { return nil, ErrConfig }
+	if len(keys) == 0 || len(keys) > 64 {
+		return nil, ErrConfig
+	}
 	r := &Keyring{keys: make(map[string]crypto.PublicKey, len(keys))}
 	for kid, key := range keys {
-		if !identifier(kid, 128) || !validPublic(algorithm, key) { return nil, ErrConfig }
+		if !identifier(kid, 128) || !validPublic(algorithm, key) {
+			return nil, ErrConfig
+		}
 		r.keys[kid] = clonePublic(key)
 	}
 	return r, nil
 }
 
 func (r *Keyring) Lookup(ctx context.Context, kid string) (crypto.PublicKey, error) {
-	if err := ctx.Err(); err != nil { return nil, err }
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	key, ok := r.keys[kid]
-	if !ok { return nil, ErrUnknownKey }
+	if !ok {
+		return nil, ErrUnknownKey
+	}
 	return clonePublic(key), nil
 }
