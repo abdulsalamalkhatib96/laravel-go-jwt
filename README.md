@@ -2,7 +2,7 @@
 
 JWT access tokens, rotating refresh-token families and a native request guard for **official Laravel Go**.
 
-**Development snapshot. Not production-certified; no tagged release yet.** The framework adapter targets go.laravel.com v0.2.0 (Go 1.27); v0.3.0 is a compatibility candidate. See [COMPATIBILITY.md](COMPATIBILITY.md) and [SECURITY.md](SECURITY.md).
+**Development snapshot. Not production-certified; no tagged release yet.** The framework adapter targets go.laravel.com v0.2.0 (Go 1.27.5+); v0.3.0 is a compatibility candidate. See [COMPATIBILITY.md](COMPATIBILITY.md) and [SECURITY.md](SECURITY.md).
 
 ## What is implemented in source
 
@@ -16,29 +16,31 @@ JWT access tokens, rotating refresh-token families and a native request guard fo
 
 ## Development installation
 
-Clone this repository and use Go 1.27 or newer. Do not depend on an unreviewed development commit in production.
+Clone this repository and use Go 1.27.5 or a newer supported patch. Do not depend on an unreviewed development commit in production.
 
     go mod download
     go run ./examples/basic
     go test ./...
 
-No password or login implementation is provided. Authenticate credentials, apply rate limits and verify account status in your application before calling IssuePair. Never log raw tokens.
+No password or login implementation is provided. Stateful signing requires a trusted SubjectValidator that checks current account status. Authenticate credentials, apply rate limits and verify account status in your application before calling IssuePair. Never log raw tokens.
 
 ## Core
 
     pub, priv, err := ed25519.GenerateKey(rand.Reader)
     // Handle err; for production load persistent keys from a secure key store.
     cfg := jwt.DefaultConfig("https://auth.example", "my-api")
+    cfg.TrustProfileID = "my-api-production"
     cfg.ActiveKID = "key-2026"
     cfg.RevocationMode = jwt.Online
     keys, err := jwt.NewKeyring(cfg.Algorithm, map[string]crypto.PublicKey{"key-2026": pub})
     // Handle err.
-    service, err := jwt.New(cfg, jwt.WithKeys(keys), jwt.WithSigner(priv), jwt.WithStore(postgresStore))
+    service, err := jwt.New(cfg, jwt.WithKeys(keys), jwt.WithSigner(priv), jwt.WithStore(postgresStore), jwt.WithSubjectValidator(accountStatusValidator))
     // Handle err.
     pair, err := service.IssuePair(ctx, authenticatedUserID)
     claims, err := service.Verify(ctx, pair.AccessToken)
     next, err := service.Rotate(ctx, pair.RefreshToken)
-    err = service.RevokeSession(ctx, claims.SessionID)
+    err = service.RevokeSessionForSubject(ctx, claims.Subject, claims.SessionID)
+    // Serialize next.Response() explicitly when returning a token endpoint response.
 
 See [examples/basic](examples/basic/main.go) for a complete development example. For access-only issuance select expiry-only and use IssueAccess. Verification-only requires no signer or refresh store unless online revocation is configured.
 
@@ -57,6 +59,12 @@ Use store/sql.NewPostgres with an application-managed database/sql pool. Apply s
     JWT_DATABASE_URL='postgres connection URL' go run ./cmd/jwt-purge -batch 100
 
 Never put a real password in shell history. Inject the connection string using your deployment secret manager. Schedule bounded cleanup until expired backlog clears.
+
+## Security hardening compatibility
+
+This pre-release changes the local signed profile claim and persisted profile hash. Old local access/refresh tokens are intentionally incompatible; force reauthentication and purge old session families when safe. Configure a unique stable TrustProfileID for each trust domain. The policy hash includes revocation mode, TTLs, skew, rotation and size policy; changing those settings invalidates previous local credentials. Active key ID is excluded so routine key rotation works.
+
+The Pair type redacts tokens from fmt, slog and default JSON; call Pair.Response() only at the intended no-store token endpoint. Do not log or serialize TokenResponse outside that endpoint. RevokeSession is admin-only; end-user logout must use RevokeSessionForSubject with the subject from verified credentials.
 
 ## Important limitations
 
