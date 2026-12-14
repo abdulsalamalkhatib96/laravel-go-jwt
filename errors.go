@@ -11,11 +11,12 @@ var (
 	ErrDisabled      = errors.New("jwt: operation disabled")
 	ErrRevoked       = errors.New("jwt: revoked session")
 	ErrReplay        = errors.New("jwt: refresh token reuse; session revoked")
+	ErrRefreshLimit  = errors.New("jwt: refresh rotation limit reached; reauthenticate")
 	ErrCommitUnknown = errors.New("jwt: transaction outcome uncertain; reauthenticate")
 )
 
 // IsCredentialError identifies errors that may safely become a generic 401.
 func IsCredentialError(err error) bool {
 	return errors.Is(err, ErrInvalid) || errors.Is(err, ErrExpired) ||
-		errors.Is(err, ErrUnknownKey) || errors.Is(err, ErrRevoked) || errors.Is(err, ErrReplay)
+		errors.Is(err, ErrUnknownKey) || errors.Is(err, ErrRevoked) || errors.Is(err, ErrReplay) || errors.Is(err, ErrRefreshLimit)
 }
