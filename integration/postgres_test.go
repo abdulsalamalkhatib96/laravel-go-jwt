@@ -103,6 +103,7 @@ func TestPostgresConcurrentReplayAndRollback(t *testing.T) {
 	}
 	k := &keys{ring: ring}
 	cfg := jwt.DefaultConfig("issuer", "api")
+	cfg.TrustProfileID = "test-domain"
 	cfg.ActiveKID = "key"
 	cfg.RevocationMode = jwt.Online
 	cfg.ClockSkew = 0
@@ -110,7 +111,7 @@ func TestPostgresConcurrentReplayAndRollback(t *testing.T) {
 	clock := func() time.Time { return now }
 	create := func(s jwt.Store) *jwt.Service {
 		t.Helper()
-		v, err := jwt.New(cfg, jwt.WithKeys(k), jwt.WithSigner(priv), jwt.WithStore(s), jwt.WithClock(clock))
+		v, err := jwt.New(cfg, jwt.WithKeys(k), jwt.WithSigner(priv), jwt.WithStore(s), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })), jwt.WithClock(clock))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +128,7 @@ func TestPostgresConcurrentReplayAndRollback(t *testing.T) {
 	}
 	otherCfg := cfg
 	otherCfg.Audience = "another-api"
-	isolated, err := jwt.New(otherCfg, jwt.WithKeys(k), jwt.WithSigner(priv), jwt.WithStore(pg2), jwt.WithClock(clock))
+	isolated, err := jwt.New(otherCfg, jwt.WithKeys(k), jwt.WithSigner(priv), jwt.WithStore(pg2), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })), jwt.WithClock(clock))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,11 +223,12 @@ func TestPostgresLostResponseAndRevocationOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := jwt.DefaultConfig("issuer", "api")
+	cfg.TrustProfileID = "test-domain"
 	cfg.ActiveKID = "k"
 	cfg.RevocationMode = jwt.Online
 	newService := func(s jwt.Store) *jwt.Service {
 		t.Helper()
-		v, e := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(s))
+		v, e := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(s), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })))
 		if e != nil {
 			t.Fatal(e)
 		}

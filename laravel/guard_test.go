@@ -37,6 +37,7 @@ func TestNativeViaGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := jwt.DefaultConfig("issuer", "api")
+	cfg.TrustProfileID = "test-domain"
 	cfg.ActiveKID = "k"
 	cfg.ClockSkew = 0
 	now := time.Now().UTC()

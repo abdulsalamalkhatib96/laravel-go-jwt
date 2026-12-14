@@ -23,18 +23,22 @@ type RefreshToken struct {
 	ReplacedBy            string
 }
 
-// Store is an atomic session-family repository. Rotate must acquire the family
-// lock before the token lock; evaluate clock after locking. On consumed-token
-// reuse, commit family revocation before returning ErrReplay. A callback error
-// rolls back all changes. Return ErrCommitUnknown on ambiguous commits and
-// never retry automatically. Keep consumed hashes until family expiry.
-// Rotate, Revoke and Check must scope all session operations to the profile ID
-// (their first string argument); other profiles must not mutate the family.
+// Store implements atomic, profile-scoped session operations. LookupRefresh
+// is a non-locking identity lookup, not authorization. Rotate MUST re-read the
+// family and presented token under locks (family first), using the supplied
+// clock after locking. A replay revokes the family and commits before returning
+// ErrReplay, even when the caller's successor callback would fail. The callback
+// must be local and non-blocking; an error rolls back. Preserve consumed hashes
+// until family expiry. Never retry ambiguous commits. All operations honor ctx.
+// Revoke accepts a nonempty subject for owner-scoped revocation; empty subject
+// is a privileged administrative operation. Purge is a privileged global job.
 type Store interface {
 	Create(context.Context, Session, RefreshToken) error
+	LookupRefresh(context.Context, string, [32]byte) (Session, error)
 	Rotate(context.Context, string, [32]byte, func() time.Time, func(Session, time.Time) (RefreshToken, error)) error
-	Revoke(context.Context, string, string, time.Time) error
-	Check(context.Context, string, string, string, time.Time) error
+	Revoke(context.Context, string, string, string, time.Time) error
+	RevokeSubject(context.Context, string, string, time.Time) (int64, error)
+	Check(context.Context, string, string, string, func() time.Time) (time.Time, error)
 	Purge(context.Context, time.Time, int) (int64, error)
 }
 
@@ -56,7 +60,7 @@ func refreshHash(raw string) ([32]byte, error) {
 		return [32]byte{}, ErrInvalid
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(raw)
-	if err != nil || len(b) != 32 {
+	if err != nil || len(b) != 32 || base64.RawURLEncoding.EncodeToString(b) != raw {
 		return [32]byte{}, ErrInvalid
 	}
 	return sha256.Sum256([]byte(raw)), nil
@@ -67,7 +71,7 @@ func storeError(err error) error {
 		return nil
 	}
 	for _, kind := range []error{ErrInvalid, ErrExpired, ErrUnknownKey, ErrRevoked, ErrReplay,
-		ErrCommitUnknown, ErrDisabled, context.Canceled, context.DeadlineExceeded, ErrConfig} {
+		ErrRefreshLimit, ErrCommitUnknown, ErrDisabled, context.Canceled, context.DeadlineExceeded, ErrConfig} {
 		if errors.Is(err, kind) {
 			return kind
 		}
@@ -75,15 +79,19 @@ func storeError(err error) error {
 	return ErrUnavailable
 }
 
+// IssuePair is called only after the application authenticates credentials.
+// Stateful issuance requires a SubjectValidator; status is checked here as well.
 func (s *Service) IssuePair(ctx context.Context, subject string) (Pair, error) {
-	if err := ctx.Err(); err != nil {
-		return Pair{}, err
-	}
-	if s.store == nil || s.signer == nil {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
+	if s == nil || s.store == nil || s.signer == nil {
 		return Pair{}, ErrDisabled
 	}
-	if !identifier(subject, 512) {
-		return Pair{}, ErrInvalid
+	if err := s.validateSubject(ctx, subject); err != nil {
+		return Pair{}, err
+	}
+	if err := s.prepareSigner(ctx); err != nil {
+		return Pair{}, err
 	}
 	id, err := randomID()
 	if err != nil {
@@ -95,7 +103,7 @@ func (s *Service) IssuePair(ctx context.Context, subject string) (Pair, error) {
 	if err != nil {
 		return Pair{}, err
 	}
-	access, exp, err := s.sign(ctx, subject, id, now, session.AbsoluteExpiresAt)
+	access, exp, err := s.signPrepared(ctx, subject, id, now, session.AbsoluteExpiresAt)
 	if err != nil {
 		return Pair{}, err
 	}
@@ -106,26 +114,64 @@ func (s *Service) IssuePair(ctx context.Context, subject string) (Pair, error) {
 }
 
 func (s *Service) Rotate(ctx context.Context, raw string) (Pair, error) {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return Pair{}, err
 	}
-	if s.store == nil || s.signer == nil {
+	if s == nil || s.store == nil || s.signer == nil {
 		return Pair{}, ErrDisabled
 	}
 	h, err := refreshHash(raw)
 	if err != nil {
 		return Pair{}, err
 	}
+	// Do all external work before acquiring a transaction/family lock. The
+	// store rechecks state and the callback compares the locked identity.
+	observed, err := s.store.LookupRefresh(ctx, s.profile, h)
+	if err != nil {
+		return Pair{}, storeError(err)
+	}
+	if observed.ProfileID != s.profile || !identifier(observed.Subject, 512) || !identifier(observed.ID, 128) {
+		return Pair{}, ErrInvalid
+	}
+	if observed.RevokedAt != nil {
+		return Pair{}, ErrRevoked
+	}
+	if !s.now().Before(observed.AbsoluteExpiresAt) {
+		return Pair{}, ErrExpired
+	}
+	prepared := s.validateSubject(ctx, observed.Subject)
+	if errors.Is(prepared, ErrRevoked) {
+		// A suspended account must not regain this family on reactivation.
+		if err := s.store.Revoke(ctx, s.profile, observed.ID, observed.Subject, s.now()); err != nil {
+			return Pair{}, storeError(err)
+		}
+		return Pair{}, ErrRevoked
+	}
+	if prepared == nil {
+		prepared = s.prepareSigner(ctx)
+	}
 	var pair Pair
 	err = s.store.Rotate(ctx, s.profile, h, s.now, func(session Session, now time.Time) (RefreshToken, error) {
-		if session.ProfileID != s.profile {
+		if session.ProfileID != s.profile || session.ID != observed.ID || session.Subject != observed.Subject {
 			return RefreshToken{}, ErrInvalid
+		}
+		// Replay detection precedes this callback, including during key outages.
+		if prepared != nil {
+			return RefreshToken{}, prepared
+		}
+		if session.Version < 1 {
+			return RefreshToken{}, ErrConfig
+		}
+		if session.Version > int64(s.cfg.MaxRefreshRotations) {
+			return RefreshToken{}, ErrRefreshLimit
 		}
 		value, refresh, err := NewRefresh(session.ID, now, session.AbsoluteExpiresAt)
 		if err != nil {
 			return RefreshToken{}, err
 		}
-		access, exp, err := s.sign(ctx, session.Subject, session.ID, now, session.AbsoluteExpiresAt)
+		access, exp, err := s.signPrepared(ctx, session.Subject, session.ID, now, session.AbsoluteExpiresAt)
 		if err != nil {
 			return RefreshToken{}, err
 		}
@@ -141,18 +187,54 @@ func (s *Service) Rotate(ctx context.Context, raw string) (Pair, error) {
 	return pair, nil
 }
 
+// RevokeSession is a privileged administrative operation. Never expose it to
+// a client using a user-supplied session ID; use RevokeSessionForSubject.
 func (s *Service) RevokeSession(ctx context.Context, sessionID string) error {
-	if s.store == nil {
+	return s.revokeSession(ctx, sessionID, "")
+}
+
+// RevokeSessionForSubject atomically scopes revocation to the authenticated
+// subject. Derive subject from verified credentials, never a request parameter.
+func (s *Service) RevokeSessionForSubject(ctx context.Context, subject, sessionID string) error {
+	if !identifier(subject, 512) {
+		return ErrInvalid
+	}
+	return s.revokeSession(ctx, sessionID, subject)
+}
+
+func (s *Service) revokeSession(ctx context.Context, sessionID, subject string) error {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
+	if s == nil || s.store == nil {
 		return ErrDisabled
 	}
 	if !identifier(sessionID, 128) {
 		return ErrInvalid
 	}
-	return storeError(s.store.Revoke(ctx, s.profile, sessionID, s.now()))
+	return storeError(s.store.Revoke(ctx, s.profile, sessionID, subject, s.now()))
+}
+
+// RevokeSubjectSessions is a privileged password-reset/account-disable hook.
+// Persist account status/credential policy before calling it. The application
+// must serialize account transitions and issuance if it needs atomic ordering
+// across a separate identity store and session database.
+func (s *Service) RevokeSubjectSessions(ctx context.Context, subject string) (int64, error) {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
+	if s == nil || s.store == nil {
+		return 0, ErrDisabled
+	}
+	if !identifier(subject, 512) {
+		return 0, ErrInvalid
+	}
+	n, err := s.store.RevokeSubject(ctx, s.profile, subject, s.now())
+	return n, storeError(err)
 }
 
 func (s *Service) Purge(ctx context.Context, batch int) (int64, error) {
-	if s.store == nil {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
+	if s == nil || s.store == nil {
 		return 0, ErrDisabled
 	}
 	if batch < 1 || batch > 1000 {

@@ -1,17 +1,20 @@
 package jwt
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rsa"
 	"math/big"
+
+	"filippo.io/edwards25519"
 )
 
 func validPublic(algorithm string, key crypto.PublicKey) bool {
 	switch k := key.(type) {
 	case ed25519.PublicKey:
-		return algorithm == "EdDSA" && len(k) == ed25519.PublicKeySize
+		return algorithm == "EdDSA" && validEd25519(k)
 	case *rsa.PublicKey:
 		return algorithm == "RS256" && k != nil && k.N != nil && k.N.Sign() > 0 &&
 			k.N.BitLen() >= 2048 && k.N.BitLen() <= 8192 && k.N.Bit(0) == 1 &&
@@ -72,4 +75,28 @@ func (r *Keyring) Lookup(ctx context.Context, kid string) (crypto.PublicKey, err
 		return nil, ErrUnknownKey
 	}
 	return clonePublic(key), nil
+}
+
+// validEd25519 requires canonical, non-identity, prime-order public points.
+// Use the audited curve implementation, not custom field arithmetic.
+func validEd25519(key ed25519.PublicKey) bool {
+	if len(key) != ed25519.PublicKeySize {
+		return false
+	}
+	p, err := new(edwards25519.Point).SetBytes(key)
+	if err != nil || !bytes.Equal(p.Bytes(), key) {
+		return false
+	}
+	cleared := new(edwards25519.Point).MultByCofactor(p)
+	if cleared.Equal(edwards25519.NewIdentityPoint()) == 1 {
+		return false
+	}
+	var eight [32]byte
+	eight[0] = 8
+	cofactor, err := new(edwards25519.Scalar).SetCanonicalBytes(eight[:])
+	if err != nil {
+		return false
+	}
+	inverse := new(edwards25519.Scalar).Invert(cofactor)
+	return new(edwards25519.Point).ScalarMult(inverse, cleared).Equal(p) == 1
 }

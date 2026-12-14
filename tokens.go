@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"time"
 
 	jose "github.com/golang-jwt/jwt/v5"
@@ -17,12 +18,39 @@ type Claims struct {
 	Subject, Issuer, TokenID, SessionID string
 	Audience                            []string
 	ExpiresAt, IssuedAt, NotBefore      time.Time
+	SessionExpiresAt                    time.Time
 }
 
+// Pair intentionally excludes credentials from default JSON and log formatting.
+// Use Response explicitly when producing an authenticated token endpoint response.
 type Pair struct {
-	AccessToken, RefreshToken         string
+	AccessToken                       string `json:"-"`
+	RefreshToken                      string `json:"-"`
 	AccessExpiresAt, RefreshExpiresAt time.Time
 }
+
+func (p Pair) String() string   { return "jwt.Pair{credentials: [REDACTED]}" }
+func (p Pair) GoString() string { return p.String() }
+func (p Pair) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("credentials", "[REDACTED]"),
+		slog.Time("access_expires_at", p.AccessExpiresAt), slog.Time("refresh_expires_at", p.RefreshExpiresAt))
+}
+
+// TokenResponse is deliberately serializable. Never log or persist the response.
+type TokenResponse struct {
+	AccessToken      string    `json:"access_token"`
+	RefreshToken     string    `json:"refresh_token"`
+	AccessExpiresAt  time.Time `json:"access_expires_at"`
+	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
+}
+
+func (p Pair) Response() TokenResponse {
+	return TokenResponse{p.AccessToken, p.RefreshToken, p.AccessExpiresAt, p.RefreshExpiresAt}
+}
+
+func (TokenResponse) String() string         { return "jwt.TokenResponse{credentials: [REDACTED]}" }
+func (r TokenResponse) GoString() string     { return r.String() }
+func (r TokenResponse) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
 type SubjectResolver[T any] interface {
 	Resolve(context.Context, string) (*T, error)
@@ -44,19 +72,20 @@ func randomID() (string, error) {
 
 func (s *Service) now() time.Time { return s.clock().UTC().Truncate(time.Second) }
 
-func (s *Service) sign(ctx context.Context, subject, sid string, now, limit time.Time) (string, time.Time, error) {
+// prepareSigner may consult a remote source. Call it before a store transaction.
+func (s *Service) prepareSigner(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return "", time.Time{}, err
+		return err
 	}
-	if s.signer == nil {
-		return "", time.Time{}, ErrDisabled
-	}
-	if !identifier(subject, 512) || !identifier(sid, 128) {
-		return "", time.Time{}, ErrInvalid
+	if s == nil || s.signer == nil {
+		return ErrDisabled
 	}
 	key, err := s.keys.Lookup(ctx, s.cfg.ActiveKID)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil || !validPublic(s.cfg.Algorithm, key) {
-		return "", time.Time{}, ErrUnavailable
+		return ErrUnavailable
 	}
 	var pub crypto.PublicKey
 	switch k := s.signer.(type) {
@@ -66,7 +95,19 @@ func (s *Service) sign(ctx context.Context, subject, sid string, now, limit time
 		pub = &k.PublicKey
 	}
 	if !sameKey(pub, key) {
-		return "", time.Time{}, ErrUnavailable
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// signPrepared performs local signing only. No key-provider or network access
+// is allowed under a session-family lock.
+func (s *Service) signPrepared(ctx context.Context, subject, sid string, now, limit time.Time) (string, time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return "", time.Time{}, err
+	}
+	if !identifier(subject, 512) || !identifier(sid, 128) {
+		return "", time.Time{}, ErrInvalid
 	}
 	exp := now.Add(s.cfg.AccessTTL)
 	if !limit.IsZero() && limit.Before(exp) {
@@ -83,6 +124,7 @@ func (s *Service) sign(ctx context.Context, subject, sid string, now, limit time
 	var token *jose.Token
 	c := jose.MapClaims{"iss": s.cfg.Issuer, "aud": []string{s.cfg.Audience}, "sub": subject,
 		"jti": id, "sid": sid, "iat": now.Unix(), "nbf": now.Unix(), "exp": exp.Unix()}
+	c[profileClaim] = s.profile
 	if s.cfg.Algorithm == "RS256" {
 		token = jose.NewWithClaims(jose.SigningMethodRS256, c)
 	} else {
@@ -105,17 +147,30 @@ func (s *Service) sign(ctx context.Context, subject, sid string, now, limit time
 
 // IssueAccess issues a standalone token only in expiry-only mode.
 func (s *Service) IssueAccess(ctx context.Context, subject string) (string, time.Time, error) {
-	if s.cfg.RevocationMode != ExpiryOnly {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
+	if s == nil || s.cfg.RevocationMode != ExpiryOnly {
 		return "", time.Time{}, ErrDisabled
+	}
+	if err := s.validateSubject(ctx, subject); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := s.prepareSigner(ctx); err != nil {
+		return "", time.Time{}, err
 	}
 	sid, err := randomID()
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	return s.sign(ctx, subject, sid, s.now(), time.Time{})
+	return s.signPrepared(ctx, subject, sid, s.now(), time.Time{})
 }
 
 func (s *Service) Verify(ctx context.Context, raw string) (Claims, error) {
+	ctx, cancel := s.OperationContext(ctx)
+	defer cancel()
+	if s == nil || nilLike(s.keys) {
+		return Claims{}, ErrConfig
+	}
 	if err := ctx.Err(); err != nil {
 		return Claims{}, err
 	}
@@ -123,7 +178,6 @@ func (s *Service) Verify(ctx context.Context, raw string) (Claims, error) {
 	if err != nil {
 		return Claims{}, err
 	}
-	now := s.now()
 	parsed, err := jose.Parse(raw, func(t *jose.Token) (any, error) {
 		key, err := s.keys.Lookup(ctx, kid)
 		if err != nil {
@@ -138,7 +192,7 @@ func (s *Service) Verify(ctx context.Context, raw string) (Claims, error) {
 		return key, nil
 	}, jose.WithValidMethods([]string{s.cfg.Algorithm}), jose.WithStrictDecoding(),
 		jose.WithIssuer(s.cfg.Issuer), jose.WithAudience(s.cfg.Audience), jose.WithExpirationRequired(),
-		jose.WithIssuedAt(), jose.WithTimeFunc(func() time.Time { return now }),
+		jose.WithIssuedAt(), jose.WithTimeFunc(s.now),
 		jose.WithLeeway(s.cfg.ClockSkew), jose.WithJSONNumber())
 	if err != nil {
 		if ctx.Err() != nil {
@@ -158,22 +212,50 @@ func (s *Service) Verify(ctx context.Context, raw string) (Claims, error) {
 	if parsed == nil || !parsed.Valid {
 		return Claims{}, ErrInvalid
 	}
-	c, err := s.claims(payload, now)
+	c, err := s.claims(payload, s.now())
 	if err != nil {
 		return Claims{}, err
 	}
 	if s.cfg.RevocationMode == Online {
-		if err := s.store.Check(ctx, s.profile, c.SessionID, c.Subject, now); err != nil {
+		expiry, err := s.store.Check(ctx, s.profile, c.SessionID, c.Subject, s.now)
+		if err != nil {
 			return Claims{}, storeError(err)
 		}
+		c.SessionExpiresAt = expiry
 	}
-	if err := ctx.Err(); err != nil {
+	if err := s.CheckFresh(ctx, c); err != nil {
 		return Claims{}, err
 	}
 	return c, nil
 }
 
+// CheckFresh rechecks time after slow dependencies. It is not signature
+// verification; use it only with Claims returned by Verify on this service.
+func (s *Service) CheckFresh(ctx context.Context, c Claims) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s == nil || s.clock == nil {
+		return ErrConfig
+	}
+	now := s.now()
+	if c.ExpiresAt.IsZero() || !now.Before(c.ExpiresAt.Add(s.cfg.ClockSkew)) ||
+		(s.cfg.RevocationMode == Online && (c.SessionExpiresAt.IsZero() || !now.Before(c.SessionExpiresAt))) {
+		return ErrExpired
+	}
+	return nil
+}
+
+const profileClaim = "urn:laravel-go-jwt:profile"
+
 func (s *Service) claims(m map[string]any, now time.Time) (Claims, error) {
+	if value, exists := m[profileClaim]; s.cfg.TrustProfileID != "" {
+		if value != s.profile {
+			return Claims{}, ErrInvalid
+		}
+	} else if exists {
+		return Claims{}, ErrInvalid
+	}
 	c := Claims{}
 	c.Subject, _ = m["sub"].(string)
 	c.Issuer, _ = m["iss"].(string)

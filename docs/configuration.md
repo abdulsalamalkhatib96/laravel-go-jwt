@@ -18,8 +18,24 @@ The library accepts typed Config and explicit dependency injection, not implicit
 
 Use DefaultConfig and explicitly set revocation mode. Default profile requires sid, sub, iss, aud, jti, exp, iat and nbf. External verifier-only profiles can disable RequireSessionID only in expiry-only mode. They must retain distinct issuer/audience/type settings and meet the strict integer NumericDate and maximum token lifetime policy.
 
-JWKS DefaultJWKSConfig: 5-minute cache TTL; zero additional max stale; 10-second minimum refresh interval; 3-second timeout; 256 KiB max body; max 64 keys; no redirects. Configure a trust root only if needed. Cached removed keys remain accepted until TTL. Unknown-key refresh is throttled across requests. A caller cancellation during a refresh may temporarily cause other requests to fail closed.
+JWKS DefaultJWKSConfig: 5-minute cache TTL; zero additional max stale; 10-second minimum refresh interval; 3-second timeout; 256 KiB max body; max 64 keys; no redirects. Configure a trust root only if needed. Cached removed keys remain accepted until TTL. Unknown-key refresh is throttled across requests. Caller cancellation does not cancel a bounded shared refresh.
 
-Production signing should use an immutable static keyring; network-based keys inside a rotation transaction can increase lock time. Use separate verifier-only profiles for external issuers. Load persistent keys and inject a database pool from your application.
+Production signing should use an immutable static keyring. Remote key and subject lookups happen before the rotation transaction; the locked session identity and state are rechecked. Use separate verifier-only profiles for external issuers. Load persistent keys and inject a database pool from your application.
 
 No implicit environment parsing, login routes, cookies, or automatic rate limiter. See SECURITY.md.
+
+## Security hardening settings
+
+| Suggested environment | Config field | Rule |
+| --- | --- | --- |
+| JWT_TRUST_PROFILE_ID | TrustProfileID | explicit stable unique identifier required for local signing and stateful verification |
+| JWT_MAX_REFRESH_ROTATIONS | MaxRefreshRotations | default 10000, 1–100000, absolute per-family cap |
+| JWT_OPERATION_TIMEOUT | OperationTimeout | default 5 seconds, 10 ms–30 seconds, bounded across key/identity/storage calls |
+
+The local signed profile claim and store profile digest bind issuer, audience, algorithm, type, explicit trust ID, revocation policy, TTLs, skew, rotation quota and size policy. Changing these policy settings invalidates old local tokens and families. ActiveKID and operational timeout are not included. Use a distinct external verification-only profile with no local profile ID for third-party tokens and separate trust keys.
+
+Stateful issuers require WithSubjectValidator. A validator returning ErrRevoked or ErrInvalid rejects an inactive subject; other errors fail closed. The validator must honor context cancellation. Use RevokeSubjectSessions when account credentials or status change.
+
+PostgreSQL direct Store calls are bounded to ten seconds; service operations may have a shorter deadline. Memory store lock waits respect cancellation. These guarantees require injected dependencies and database drivers to honor context deadlines.
+
+JWKS refresh uses a bounded independent context; a canceled waiter does not cancel a shared fetch. Invalidate discards keys and cancels the old fetch; BlockKey rejects that kid until a replacement provider is configured. Successful empty key sets withdraw cached keys; stale fallback only applies to failures. Broadcast changes to each instance.

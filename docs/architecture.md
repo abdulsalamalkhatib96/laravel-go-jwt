@@ -19,3 +19,11 @@ Expiry-only: access tokens remain usable until exp plus skew regardless of logou
 ## Key rollover
 
 For static keys build a new immutable keyring and service with both old/new public keys. Atomically replace the application-owned reference, select new active kid, and remove old verify keys after max access TTL + skew. For emergency compromise remove the old key immediately, accepting forced reauthentication. JWKS cache may accept removed keys until its TTL (and explicitly configured max stale); do not use stale allowance for high-risk revocation requirements.
+
+## Hardened boundary
+
+Before rotation, perform a non-locking lookup of the family identity and validate the active subject and signing key outside the transaction. Under the session/token locks, recheck the profile and identity, expiry, revocation, replay, and quota. Only local signing and token generation run under the lock. A consumed-token replay commits revocation even if preflight signer lookup failed. No token is returned before commit.
+
+The signed local profile/policy claim and persisted profile digest prevent cross-profile and policy-downgrade acceptance. Password reset/account suspension must update the authoritative account policy and revoke sessions by subject in each profile. Cross-database atomicity remains an application responsibility.
+
+Online checks return the family's absolute expiry; Verify and the native guard recheck expiry after potentially slow dependencies. User-facing revocation atomically filters by subject and profile. Privileged cleanup preserves replay hashes until family expiry.

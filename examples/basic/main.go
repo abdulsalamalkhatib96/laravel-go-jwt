@@ -20,13 +20,19 @@ func main() {
 		log.Fatal("key generation failed")
 	}
 	cfg := jwt.DefaultConfig("demo-issuer", "demo-api")
+	cfg.TrustProfileID = "demo-domain"
 	cfg.ActiveKID = "demo"
 	cfg.RevocationMode = jwt.Online
 	ring, err := jwt.NewKeyring(cfg.Algorithm, map[string]crypto.PublicKey{"demo": pub})
 	if err != nil {
 		log.Fatal(err)
 	}
-	service, err := jwt.New(cfg, jwt.WithSigner(priv), jwt.WithKeys(ring), jwt.WithStore(memory.New()))
+	service, err := jwt.New(cfg, jwt.WithSigner(priv), jwt.WithKeys(ring), jwt.WithStore(memory.New()), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(_ context.Context, subject string) error {
+		if subject != "demo-user" {
+			return jwt.ErrRevoked
+		}
+		return nil
+	})))
 	if err != nil {
 		log.Fatal(err)
 	}
