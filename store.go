@@ -53,12 +53,11 @@ func refreshHash(raw string) ([32]byte, error) {
 }
 
 func storeError(err error) error {
-	if err == nil || IsCredentialError(err) || errors.Is(err, ErrCommitUnknown) ||
-		errors.Is(err, ErrDisabled) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrConfig) {
-		return err
+	if err == nil { return nil }
+	for _, kind := range []error{ErrInvalid, ErrExpired, ErrUnknownKey, ErrRevoked, ErrReplay,
+		ErrCommitUnknown, ErrDisabled, context.Canceled, context.DeadlineExceeded, ErrConfig} {
+		if errors.Is(err, kind) { return kind }
 	}
-	// Never wrap database errors that may contain token data in public errors.
 	return ErrUnavailable
 }
 

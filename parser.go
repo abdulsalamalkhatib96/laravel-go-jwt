@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // strictObject rejects duplicate keys at every depth, multiple JSON values,
 // non-object roots and excessive nesting, before delegating JOSE to jwt/v5.
 func strictObject(data []byte) (map[string]any, error) {
+	if !utf8.Valid(data) { return nil, ErrInvalid }
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	v, err := readValue(d, 0)

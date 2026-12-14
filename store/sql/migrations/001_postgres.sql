@@ -27,5 +27,4 @@ CREATE TABLE jwt_refresh_tokens (
 );
 CREATE INDEX jwt_refresh_session_idx ON jwt_refresh_tokens(session_id);
 CREATE INDEX jwt_refresh_expiry_idx ON jwt_refresh_tokens(expires_at);
--- At most one unconsumed token per family. Rotation inserts successor only
--- after consuming the old token, if this index is introduced in a later migration.
+CREATE UNIQUE INDEX jwt_refresh_active_idx ON jwt_refresh_tokens(session_id) WHERE consumed_at IS NULL;

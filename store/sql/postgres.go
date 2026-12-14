@@ -91,12 +91,12 @@ func (p *Postgres) Rotate(ctx context.Context, hash [32]byte, clock func() time.
 	successor, err := next(session, now)
 	if err != nil { return err }
 	if successor.SessionID != sid || !successor.ExpiresAt.Equal(session.AbsoluteExpiresAt) { return jwt.ErrConfig }
-	if err = insertToken(ctx, tx, successor); err != nil { return err }
 	result, err := tx.ExecContext(ctx, "UPDATE jwt_refresh_tokens SET consumed_at=$2,replaced_by=$3 WHERE id=$1 AND consumed_at IS NULL",tokenID,now,successor.ID)
 	if err != nil { return err }
 	n, err := result.RowsAffected()
 	if err != nil { return err }
 	if n != 1 { return jwt.ErrUnavailable }
+	if err = insertToken(ctx, tx, successor); err != nil { return err }
 	_, err = tx.ExecContext(ctx, "UPDATE jwt_sessions SET version=version+1 WHERE id=$1",sid)
 	if err != nil { return err }
 	return commit(tx)

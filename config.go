@@ -49,7 +49,7 @@ func (c Config) validate() error {
 		(c.ActiveKID != "" && !identifier(c.ActiveKID, 128)) ||
 		c.AccessTTL < time.Second || c.AccessTTL > time.Hour ||
 		c.RefreshTTL < c.AccessTTL || c.RefreshTTL > 90*24*time.Hour ||
-		c.ClockSkew < 0 || c.ClockSkew > 2*time.Minute ||
+		c.ClockSkew < 0 || c.ClockSkew > 2*time.Minute || c.ClockSkew % time.Second != 0 ||
 		c.AccessTTL % time.Second != 0 || c.RefreshTTL % time.Second != 0 ||
 		c.MaxTokenBytes < 512 || c.MaxTokenBytes > 16384 ||
 		(c.RevocationMode != ExpiryOnly && c.RevocationMode != Online) ||
