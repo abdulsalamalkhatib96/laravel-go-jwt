@@ -9,18 +9,18 @@ import (
 )
 
 type Session struct {
-	ID, Subject string
+	ID, Subject                 string
 	IssuedAt, AbsoluteExpiresAt time.Time
-	RevokedAt *time.Time
-	Version int64
+	RevokedAt                   *time.Time
+	Version                     int64
 }
 
 type RefreshToken struct {
-	ID, SessionID string
-	Hash [32]byte
-	CreatedAt, ExpiresAt time.Time
+	ID, SessionID         string
+	Hash                  [32]byte
+	CreatedAt, ExpiresAt  time.Time
 	ConsumedAt, RevokedAt *time.Time
-	ReplacedBy string
+	ReplacedBy            string
 }
 
 // Store is an atomic session-family repository. Rotate must acquire the family
@@ -38,73 +38,121 @@ type Store interface {
 
 func NewRefresh(sid string, now, expires time.Time) (string, RefreshToken, error) {
 	raw, err := randomID()
-	if err != nil { return "", RefreshToken{}, err }
+	if err != nil {
+		return "", RefreshToken{}, err
+	}
 	id, err := randomID()
-	if err != nil { return "", RefreshToken{}, err }
+	if err != nil {
+		return "", RefreshToken{}, err
+	}
 	h := sha256.Sum256([]byte(raw))
-	return raw, RefreshToken{ID:id, SessionID:sid, Hash:h, CreatedAt:now, ExpiresAt:expires}, nil
+	return raw, RefreshToken{ID: id, SessionID: sid, Hash: h, CreatedAt: now, ExpiresAt: expires}, nil
 }
 
 func refreshHash(raw string) ([32]byte, error) {
-	if len(raw) != 43 { return [32]byte{}, ErrInvalid }
+	if len(raw) != 43 {
+		return [32]byte{}, ErrInvalid
+	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(raw)
-	if err != nil || len(b) != 32 { return [32]byte{}, ErrInvalid }
+	if err != nil || len(b) != 32 {
+		return [32]byte{}, ErrInvalid
+	}
 	return sha256.Sum256([]byte(raw)), nil
 }
 
 func storeError(err error) error {
-	if err == nil { return nil }
+	if err == nil {
+		return nil
+	}
 	for _, kind := range []error{ErrInvalid, ErrExpired, ErrUnknownKey, ErrRevoked, ErrReplay,
 		ErrCommitUnknown, ErrDisabled, context.Canceled, context.DeadlineExceeded, ErrConfig} {
-		if errors.Is(err, kind) { return kind }
+		if errors.Is(err, kind) {
+			return kind
+		}
 	}
 	return ErrUnavailable
 }
 
 func (s *Service) IssuePair(ctx context.Context, subject string) (Pair, error) {
-	if err := ctx.Err(); err != nil { return Pair{}, err }
-	if s.store == nil || s.signer == nil { return Pair{}, ErrDisabled }
-	if !identifier(subject, 512) { return Pair{}, ErrInvalid }
+	if err := ctx.Err(); err != nil {
+		return Pair{}, err
+	}
+	if s.store == nil || s.signer == nil {
+		return Pair{}, ErrDisabled
+	}
+	if !identifier(subject, 512) {
+		return Pair{}, ErrInvalid
+	}
 	id, err := randomID()
-	if err != nil { return Pair{}, err }
+	if err != nil {
+		return Pair{}, err
+	}
 	now := s.now()
-	session := Session{ID:id, Subject:subject, IssuedAt:now, AbsoluteExpiresAt:now.Add(s.cfg.RefreshTTL), Version:1}
+	session := Session{ID: id, Subject: subject, IssuedAt: now, AbsoluteExpiresAt: now.Add(s.cfg.RefreshTTL), Version: 1}
 	raw, refresh, err := NewRefresh(id, now, session.AbsoluteExpiresAt)
-	if err != nil { return Pair{}, err }
+	if err != nil {
+		return Pair{}, err
+	}
 	access, exp, err := s.sign(ctx, subject, id, now, session.AbsoluteExpiresAt)
-	if err != nil { return Pair{}, err }
-	if err = s.store.Create(ctx, session, refresh); err != nil { return Pair{}, storeError(err) }
-	return Pair{AccessToken:access, RefreshToken:raw, AccessExpiresAt:exp, RefreshExpiresAt:refresh.ExpiresAt}, nil
+	if err != nil {
+		return Pair{}, err
+	}
+	if err = s.store.Create(ctx, session, refresh); err != nil {
+		return Pair{}, storeError(err)
+	}
+	return Pair{AccessToken: access, RefreshToken: raw, AccessExpiresAt: exp, RefreshExpiresAt: refresh.ExpiresAt}, nil
 }
 
 func (s *Service) Rotate(ctx context.Context, raw string) (Pair, error) {
-	if err := ctx.Err(); err != nil { return Pair{}, err }
-	if s.store == nil || s.signer == nil { return Pair{}, ErrDisabled }
+	if err := ctx.Err(); err != nil {
+		return Pair{}, err
+	}
+	if s.store == nil || s.signer == nil {
+		return Pair{}, ErrDisabled
+	}
 	h, err := refreshHash(raw)
-	if err != nil { return Pair{}, err }
+	if err != nil {
+		return Pair{}, err
+	}
 	var pair Pair
 	err = s.store.Rotate(ctx, h, s.now, func(session Session, now time.Time) (RefreshToken, error) {
 		value, refresh, err := NewRefresh(session.ID, now, session.AbsoluteExpiresAt)
-		if err != nil { return RefreshToken{}, err }
+		if err != nil {
+			return RefreshToken{}, err
+		}
 		access, exp, err := s.sign(ctx, session.Subject, session.ID, now, session.AbsoluteExpiresAt)
-		if err != nil { return RefreshToken{}, err }
-		pair = Pair{AccessToken:access, RefreshToken:value, AccessExpiresAt:exp, RefreshExpiresAt:refresh.ExpiresAt}
+		if err != nil {
+			return RefreshToken{}, err
+		}
+		pair = Pair{AccessToken: access, RefreshToken: value, AccessExpiresAt: exp, RefreshExpiresAt: refresh.ExpiresAt}
 		return refresh, nil
 	})
-	if err != nil { return Pair{}, storeError(err) }
-	if pair.AccessToken == "" || pair.RefreshToken == "" { return Pair{}, ErrUnavailable }
+	if err != nil {
+		return Pair{}, storeError(err)
+	}
+	if pair.AccessToken == "" || pair.RefreshToken == "" {
+		return Pair{}, ErrUnavailable
+	}
 	return pair, nil
 }
 
 func (s *Service) RevokeSession(ctx context.Context, sessionID string) error {
-	if s.store == nil { return ErrDisabled }
-	if !identifier(sessionID, 128) { return ErrInvalid }
+	if s.store == nil {
+		return ErrDisabled
+	}
+	if !identifier(sessionID, 128) {
+		return ErrInvalid
+	}
 	return storeError(s.store.Revoke(ctx, sessionID, s.now()))
 }
 
 func (s *Service) Purge(ctx context.Context, batch int) (int64, error) {
-	if s.store == nil { return 0, ErrDisabled }
-	if batch < 1 || batch > 1000 { return 0, ErrConfig }
+	if s.store == nil {
+		return 0, ErrDisabled
+	}
+	if batch < 1 || batch > 1000 {
+		return 0, ErrConfig
+	}
 	n, err := s.store.Purge(ctx, s.now(), batch)
 	return n, storeError(err)
 }
