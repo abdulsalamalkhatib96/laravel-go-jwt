@@ -109,6 +109,7 @@ func TestKeyRotation(t *testing.T) {
 		t.Fatal(e)
 	}
 	c := jwt.DefaultConfig("issuer", "aud")
+	c.TrustProfileID = "test-domain"
 	c.ActiveKID = "old"
 	r, e := jwt.NewKeyring("EdDSA", map[string]crypto.PublicKey{"old": p1, "new": p2})
 	if e != nil {
@@ -140,5 +141,80 @@ func TestKeyRotation(t *testing.T) {
 	}
 	if _, e = s.Verify(ctx, old); !errors.Is(e, jwt.ErrUnknownKey) {
 		t.Fatal(e)
+	}
+}
+
+func TestJWKSSecurityCancellationAndEmergencyRevocation(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var hits atomic.Int32
+	var empty atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if empty.Load() {
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"kid": "k", "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": base64.RawURLEncoding.EncodeToString(pub)}}})
+	}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	cfg := jwt.DefaultJWKSConfig(server.URL, "EdDSA")
+	cfg.TLSRoots = roots
+	cfg.MaxStale = time.Minute
+	keys, err := jwt.NewJWKS(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keys.CloseIdleConnections()
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { _, err := keys.Lookup(ctx, "k"); first <- err }()
+	select {
+	case <-started:
+	case <-time.After(time.Second * 3):
+		cancel()
+		close(release)
+		t.Fatal("fixture did not start")
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled waiter did not return")
+	}
+	close(release)
+	if key, err := keys.Lookup(context.Background(), "k"); err != nil || !pub.Equal(key) {
+		t.Fatal("initiating waiter canceled shared refresh", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatal("unexpected duplicate fetch")
+	}
+	empty.Store(true)
+	keys.Invalidate()
+	if _, err = keys.Lookup(context.Background(), "k"); !errors.Is(err, jwt.ErrUnknownKey) {
+		t.Fatal("withdrawn key retained in cache", err)
+	}
+	empty.Store(false)
+	keys.Invalidate()
+	if _, err = keys.Lookup(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
+	if err = keys.BlockKey("k"); err != nil {
+		t.Fatal(err)
+	}
+	keys.Invalidate()
+	if _, err = keys.Lookup(context.Background(), "k"); !errors.Is(err, jwt.ErrUnknownKey) {
+		t.Fatal("blocked key accepted after invalidation")
 	}
 }

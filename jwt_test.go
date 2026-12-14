@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ func fixture(t testing.TB, algorithm string, store jwt.Store) (*jwt.Service, jwt
 		}
 	}
 	cfg := jwt.DefaultConfig("https://issuer.example", "api")
+	cfg.TrustProfileID = "test-domain"
 	cfg.Algorithm, cfg.ActiveKID, cfg.ClockSkew = algorithm, "k1", 0
 	now := time.Unix(1900000000, 0).UTC()
 	ring, err := jwt.NewKeyring(algorithm, map[string]crypto.PublicKey{"k1": pub})
@@ -46,7 +48,7 @@ func fixture(t testing.TB, algorithm string, store jwt.Store) (*jwt.Service, jwt
 	opts := []jwt.Option{jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithClock(func() time.Time { return now })}
 	if store != nil {
 		cfg.RevocationMode = jwt.Online
-		opts = append(opts, jwt.WithStore(store))
+		opts = append(opts, jwt.WithStore(store), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })))
 	}
 	s, err := jwt.New(cfg, opts...)
 	if err != nil {
@@ -87,10 +89,22 @@ func TestAlgorithmsAndVerifierOnly(t *testing.T) {
 func TestWrongProfilesAndHostileClaims(t *testing.T) {
 	s, cfg, priv, ring, now := fixture(t, "EdDSA", nil)
 	ctx := context.Background()
-	base := func() jose.MapClaims {
-		return jose.MapClaims{"iss": cfg.Issuer, "aud": []string{cfg.Audience}, "sub": "u", "jti": "id", "sid": "sid", "exp": now.Add(cfg.AccessTTL).Unix(), "iat": now.Unix(), "nbf": now.Unix()}
+	valid, _, err := s.IssueAccess(ctx, "u")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range []string{"issuer", "audience", "expiry", "missing nbf", "future iat", "long ttl", "numeric string", "missing subject", "unknown kid", "wrong typ", "crit", "jku", "none", "wrong key", "duplicate claim", "duplicate header", "oversized", "fractional exp"} {
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(valid, ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := func() jose.MapClaims {
+		var claims jose.MapClaims
+		if err := json.Unmarshal(payload, &claims); err != nil {
+			t.Fatal(err)
+		}
+		return claims
+	}
+	for _, name := range []string{"issuer", "audience", "expiry", "missing nbf", "future iat", "long ttl", "numeric string", "missing subject", "unknown kid", "wrong typ", "crit", "jku", "none", "wrong key", "duplicate claim", "duplicate header", "oversized", "fractional exp", "missing profile", "wrong profile"} {
 		t.Run(name, func(t *testing.T) {
 			m := base()
 			token := jose.NewWithClaims(jose.SigningMethodEdDSA, m)
@@ -115,6 +129,10 @@ func TestWrongProfilesAndHostileClaims(t *testing.T) {
 				m["exp"] = float64(now.Unix()) + 1.25
 			case "missing subject":
 				delete(m, "sub")
+			case "missing profile":
+				delete(m, "urn:laravel-go-jwt:profile")
+			case "wrong profile":
+				m["urn:laravel-go-jwt:profile"] = "another-domain"
 			case "unknown kid":
 				token.Header["kid"] = "missing"
 			case "wrong typ":
@@ -172,7 +190,7 @@ func TestReplayCommitsAndSingleTransition(t *testing.T) {
 	store := memory.New()
 	s, cfg, priv, ring, now := fixture(t, "EdDSA", store)
 	ctx := context.Background()
-	second, err := jwt.New(cfg, jwt.WithSigner(priv), jwt.WithKeys(ring), jwt.WithStore(store), jwt.WithClock(func() time.Time { return *now }))
+	second, err := jwt.New(cfg, jwt.WithSigner(priv), jwt.WithKeys(ring), jwt.WithStore(store), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })), jwt.WithClock(func() time.Time { return *now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +266,7 @@ func TestSigningRollbackAndCancellation(t *testing.T) {
 	store := memory.New()
 	_, cfg, priv, ring, now := fixture(t, "EdDSA", store)
 	keys := &toggledKeys{ring: ring}
-	s, err := jwt.New(cfg, jwt.WithKeys(keys), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithClock(func() time.Time { return *now }))
+	s, err := jwt.New(cfg, jwt.WithKeys(keys), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })), jwt.WithClock(func() time.Time { return *now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +309,7 @@ func mustClaims(t *testing.T, s *jwt.Service, raw string) jwt.Claims {
 func TestExpiryOnlyLogout(t *testing.T) {
 	_, cfg, priv, ring, now := fixture(t, "EdDSA", nil)
 	store := memory.New()
-	s, err := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithClock(func() time.Time { return *now }))
+	s, err := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })), jwt.WithClock(func() time.Time { return *now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +378,7 @@ func TestCrossProfileIsolation(t *testing.T) {
 	store := memory.New()
 	a, cfg, priv, ring, now := fixture(t, "EdDSA", store)
 	cfg.Audience = "another-api"
-	b, err := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithClock(func() time.Time { return *now }))
+	b, err := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error { return nil })), jwt.WithClock(func() time.Time { return *now }))
 	if err != nil {
 		t.Fatal(err)
 	}
