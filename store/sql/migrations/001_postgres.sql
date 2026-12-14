@@ -2,13 +2,14 @@
 CREATE TABLE jwt_sessions (
     id text PRIMARY KEY,
     subject text NOT NULL,
+    profile_id text NOT NULL CHECK (length(profile_id) = 64),
     issued_at timestamptz NOT NULL,
     absolute_expires_at timestamptz NOT NULL,
     revoked_at timestamptz,
     version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
     CHECK (absolute_expires_at > issued_at)
 );
-CREATE INDEX jwt_sessions_subject_idx ON jwt_sessions(subject);
+CREATE INDEX jwt_sessions_subject_idx ON jwt_sessions(profile_id, subject);
 CREATE INDEX jwt_sessions_expiry_idx ON jwt_sessions(absolute_expires_at, id);
 
 CREATE TABLE jwt_refresh_tokens (

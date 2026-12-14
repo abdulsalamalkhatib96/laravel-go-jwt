@@ -125,6 +125,21 @@ func TestPostgresConcurrentReplayAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherCfg := cfg
+	otherCfg.Audience = "another-api"
+	isolated, err := jwt.New(otherCfg, jwt.WithKeys(k), jwt.WithSigner(priv), jwt.WithStore(pg2), jwt.WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = isolated.Rotate(ctx, p.RefreshToken); !errors.Is(err, jwt.ErrInvalid) {
+		t.Fatalf("cross-profile refresh: %v", err)
+	}
+	if err = isolated.RevokeSession(ctx, claims.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Verify(ctx, p.AccessToken); err != nil {
+		t.Fatalf("cross-profile revoke changed family: %v", err)
+	}
 	k.outage.Store(true)
 	if _, err = a.Rotate(ctx, p.RefreshToken); !errors.Is(err, jwt.ErrUnavailable) {
 		t.Fatal(err)

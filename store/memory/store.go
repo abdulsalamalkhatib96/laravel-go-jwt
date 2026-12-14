@@ -33,7 +33,7 @@ func (s *Store) Create(ctx context.Context, session jwt.Session, token jwt.Refre
 	if _, ok := s.tokens[token.Hash]; ok {
 		return jwt.ErrUnavailable
 	}
-	if token.SessionID != session.ID {
+	if token.SessionID != session.ID || len(session.ProfileID) != 64 {
 		return jwt.ErrConfig
 	}
 	s.sessions[session.ID] = session
@@ -41,7 +41,7 @@ func (s *Store) Create(ctx context.Context, session jwt.Session, token jwt.Refre
 	return nil
 }
 
-func (s *Store) Rotate(ctx context.Context, hash [32]byte, clock func() time.Time, next func(jwt.Session, time.Time) (jwt.RefreshToken, error)) error {
+func (s *Store) Rotate(ctx context.Context, profile string, hash [32]byte, clock func() time.Time, next func(jwt.Session, time.Time) (jwt.RefreshToken, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -52,7 +52,7 @@ func (s *Store) Rotate(ctx context.Context, hash [32]byte, clock func() time.Tim
 		return jwt.ErrInvalid
 	}
 	session, ok := s.sessions[token.SessionID]
-	if !ok {
+	if !ok || session.ProfileID != profile {
 		return jwt.ErrInvalid
 	}
 	now := clock()
@@ -90,14 +90,14 @@ func (s *Store) Rotate(ctx context.Context, hash [32]byte, clock func() time.Tim
 	return nil
 }
 
-func (s *Store) Revoke(ctx context.Context, id string, now time.Time) error {
+func (s *Store) Revoke(ctx context.Context, profile, id string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	session, ok := s.sessions[id]
-	if ok && session.RevokedAt == nil {
+	if ok && session.ProfileID == profile && session.RevokedAt == nil {
 		session.RevokedAt = &now
 		session.Version++
 		s.sessions[id] = session
@@ -105,14 +105,14 @@ func (s *Store) Revoke(ctx context.Context, id string, now time.Time) error {
 	return nil
 }
 
-func (s *Store) Check(ctx context.Context, id, subject string, now time.Time) error {
+func (s *Store) Check(ctx context.Context, profile, id, subject string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	session, ok := s.sessions[id]
-	if !ok || session.Subject != subject || session.RevokedAt != nil {
+	if !ok || session.ProfileID != profile || session.Subject != subject || session.RevokedAt != nil {
 		return jwt.ErrRevoked
 	}
 	if !now.Before(session.AbsoluteExpiresAt) {

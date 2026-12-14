@@ -163,7 +163,7 @@ func (s *Service) Verify(ctx context.Context, raw string) (Claims, error) {
 		return Claims{}, err
 	}
 	if s.cfg.RevocationMode == Online {
-		if err := s.store.Check(ctx, c.SessionID, c.Subject, now); err != nil {
+		if err := s.store.Check(ctx, s.profile, c.SessionID, c.Subject, now); err != nil {
 			return Claims{}, storeError(err)
 		}
 	}

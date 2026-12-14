@@ -354,3 +354,34 @@ func BenchmarkVerify(b *testing.B) {
 		})
 	}
 }
+
+func TestCrossProfileIsolation(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New()
+	a, cfg, priv, ring, now := fixture(t, "EdDSA", store)
+	cfg.Audience = "another-api"
+	b, err := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(store), jwt.WithClock(func() time.Time { return *now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := a.IssuePair(ctx, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := a.Verify(ctx, pair.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.Rotate(ctx, pair.RefreshToken); !errors.Is(err, jwt.ErrInvalid) {
+		t.Fatalf("cross-profile refresh: %v", err)
+	}
+	if err = b.RevokeSession(ctx, claims.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Verify(ctx, pair.AccessToken); err != nil {
+		t.Fatalf("cross-profile revoke changed family: %v", err)
+	}
+	if _, err = a.Rotate(ctx, pair.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+}

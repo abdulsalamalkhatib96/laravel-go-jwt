@@ -48,7 +48,7 @@ func insertToken(ctx context.Context, tx *sql.Tx, token jwt.RefreshToken) error 
 }
 
 func (p *Postgres) Create(ctx context.Context, session jwt.Session, token jwt.RefreshToken) error {
-	if token.SessionID != session.ID {
+	if token.SessionID != session.ID || len(session.ProfileID) != 64 {
 		return jwt.ErrConfig
 	}
 	tx, err := p.begin(ctx)
@@ -56,8 +56,8 @@ func (p *Postgres) Create(ctx context.Context, session jwt.Session, token jwt.Re
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, "INSERT INTO jwt_sessions(id,subject,issued_at,absolute_expires_at,version) VALUES($1,$2,$3,$4,$5)",
-		session.ID, session.Subject, session.IssuedAt.UTC(), session.AbsoluteExpiresAt.UTC(), session.Version)
+	_, err = tx.ExecContext(ctx, "INSERT INTO jwt_sessions(id,subject,profile_id,issued_at,absolute_expires_at,version) VALUES($1,$2,$3,$4,$5,$6)",
+		session.ID, session.Subject, session.ProfileID, session.IssuedAt.UTC(), session.AbsoluteExpiresAt.UTC(), session.Version)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (p *Postgres) Create(ctx context.Context, session jwt.Session, token jwt.Re
 	return commit(tx)
 }
 
-func (p *Postgres) Rotate(ctx context.Context, hash [32]byte, clock func() time.Time, next func(jwt.Session, time.Time) (jwt.RefreshToken, error)) error {
+func (p *Postgres) Rotate(ctx context.Context, profile string, hash [32]byte, clock func() time.Time, next func(jwt.Session, time.Time) (jwt.RefreshToken, error)) error {
 	tx, err := p.begin(ctx)
 	if err != nil {
 		return err
@@ -85,8 +85,8 @@ func (p *Postgres) Rotate(ctx context.Context, hash [32]byte, clock func() time.
 	}
 	var session jwt.Session
 	var revoked sql.NullTime
-	err = tx.QueryRowContext(ctx, "SELECT id,subject,issued_at,absolute_expires_at,revoked_at,version FROM jwt_sessions WHERE id=$1 FOR UPDATE", sid).
-		Scan(&session.ID, &session.Subject, &session.IssuedAt, &session.AbsoluteExpiresAt, &revoked, &session.Version)
+	err = tx.QueryRowContext(ctx, "SELECT id,subject,profile_id,issued_at,absolute_expires_at,revoked_at,version FROM jwt_sessions WHERE id=$1 AND profile_id=$2 FOR UPDATE", sid, profile).
+		Scan(&session.ID, &session.Subject, &session.ProfileID, &session.IssuedAt, &session.AbsoluteExpiresAt, &revoked, &session.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return jwt.ErrInvalid
 	}
@@ -151,24 +151,24 @@ func (p *Postgres) Rotate(ctx context.Context, hash [32]byte, clock func() time.
 }
 
 // Revoke is idempotent. The session row is the authoritative family revocation.
-func (p *Postgres) Revoke(ctx context.Context, sid string, now time.Time) error {
+func (p *Postgres) Revoke(ctx context.Context, profile, sid string, now time.Time) error {
 	tx, err := p.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, "UPDATE jwt_sessions SET revoked_at=$2,version=version+1 WHERE id=$1 AND revoked_at IS NULL", sid, now.UTC())
+	_, err = tx.ExecContext(ctx, "UPDATE jwt_sessions SET revoked_at=$2,version=version+1 WHERE id=$1 AND revoked_at IS NULL AND profile_id=$3", sid, now.UTC(), profile)
 	if err != nil {
 		return err
 	}
 	return commit(tx)
 }
 
-func (p *Postgres) Check(ctx context.Context, sid, subject string, now time.Time) error {
+func (p *Postgres) Check(ctx context.Context, profile, sid, subject string, now time.Time) error {
 	var actual string
 	var expiry time.Time
 	var revoked sql.NullTime
-	err := p.db.QueryRowContext(ctx, "SELECT subject,absolute_expires_at,revoked_at FROM jwt_sessions WHERE id=$1", sid).Scan(&actual, &expiry, &revoked)
+	err := p.db.QueryRowContext(ctx, "SELECT subject,absolute_expires_at,revoked_at FROM jwt_sessions WHERE id=$1 AND profile_id=$2", sid, profile).Scan(&actual, &expiry, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return jwt.ErrRevoked
 	}

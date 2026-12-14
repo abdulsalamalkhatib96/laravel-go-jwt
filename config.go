@@ -5,6 +5,8 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -107,18 +109,28 @@ func WithClock(clock func() time.Time) Option {
 }
 
 type Service struct {
-	cfg    Config
-	keys   KeySource
-	signer crypto.PrivateKey
-	store  Store
-	clock  func() time.Time
+	cfg     Config
+	keys    KeySource
+	signer  crypto.PrivateKey
+	store   Store
+	clock   func() time.Time
+	profile string
+}
+
+// profileID binds session families to the trust boundary, not the rotating key.
+func profileID(cfg Config) string {
+	h := sha256.New()
+	for _, v := range []string{cfg.Issuer, cfg.Audience, cfg.Algorithm, cfg.Type} {
+		fmt.Fprintf(h, "%d:%s", len(v), v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func New(cfg Config, opts ...Option) (*Service, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	s := &Service{cfg: cfg, clock: time.Now}
+	s := &Service{cfg: cfg, clock: time.Now, profile: profileID(cfg)}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, ErrConfig

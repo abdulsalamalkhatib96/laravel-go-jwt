@@ -9,7 +9,7 @@ import (
 )
 
 type Session struct {
-	ID, Subject                 string
+	ID, Subject, ProfileID      string
 	IssuedAt, AbsoluteExpiresAt time.Time
 	RevokedAt                   *time.Time
 	Version                     int64
@@ -28,11 +28,13 @@ type RefreshToken struct {
 // reuse, commit family revocation before returning ErrReplay. A callback error
 // rolls back all changes. Return ErrCommitUnknown on ambiguous commits and
 // never retry automatically. Keep consumed hashes until family expiry.
+// Rotate, Revoke and Check must scope all session operations to the profile ID
+// (their first string argument); other profiles must not mutate the family.
 type Store interface {
 	Create(context.Context, Session, RefreshToken) error
-	Rotate(context.Context, [32]byte, func() time.Time, func(Session, time.Time) (RefreshToken, error)) error
-	Revoke(context.Context, string, time.Time) error
-	Check(context.Context, string, string, time.Time) error
+	Rotate(context.Context, string, [32]byte, func() time.Time, func(Session, time.Time) (RefreshToken, error)) error
+	Revoke(context.Context, string, string, time.Time) error
+	Check(context.Context, string, string, string, time.Time) error
 	Purge(context.Context, time.Time, int) (int64, error)
 }
 
@@ -88,7 +90,7 @@ func (s *Service) IssuePair(ctx context.Context, subject string) (Pair, error) {
 		return Pair{}, err
 	}
 	now := s.now()
-	session := Session{ID: id, Subject: subject, IssuedAt: now, AbsoluteExpiresAt: now.Add(s.cfg.RefreshTTL), Version: 1}
+	session := Session{ID: id, Subject: subject, ProfileID: s.profile, IssuedAt: now, AbsoluteExpiresAt: now.Add(s.cfg.RefreshTTL), Version: 1}
 	raw, refresh, err := NewRefresh(id, now, session.AbsoluteExpiresAt)
 	if err != nil {
 		return Pair{}, err
@@ -115,7 +117,10 @@ func (s *Service) Rotate(ctx context.Context, raw string) (Pair, error) {
 		return Pair{}, err
 	}
 	var pair Pair
-	err = s.store.Rotate(ctx, h, s.now, func(session Session, now time.Time) (RefreshToken, error) {
+	err = s.store.Rotate(ctx, s.profile, h, s.now, func(session Session, now time.Time) (RefreshToken, error) {
+		if session.ProfileID != s.profile {
+			return RefreshToken{}, ErrInvalid
+		}
 		value, refresh, err := NewRefresh(session.ID, now, session.AbsoluteExpiresAt)
 		if err != nil {
 			return RefreshToken{}, err
@@ -143,7 +148,7 @@ func (s *Service) RevokeSession(ctx context.Context, sessionID string) error {
 	if !identifier(sessionID, 128) {
 		return ErrInvalid
 	}
-	return storeError(s.store.Revoke(ctx, sessionID, s.now()))
+	return storeError(s.store.Revoke(ctx, s.profile, sessionID, s.now()))
 }
 
 func (s *Service) Purge(ctx context.Context, batch int) (int64, error) {
