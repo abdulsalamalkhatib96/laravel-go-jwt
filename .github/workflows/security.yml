@@ -29,7 +29,7 @@ jobs:
           queries: security-extended
       - run: go mod tidy
       - run: go build ./...
-      - uses: github/codeql-action/analyze@5d4e8d1aca955e8d8589aabd499c5cae939e33c7
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
