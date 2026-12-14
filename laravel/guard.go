@@ -1,5 +1,5 @@
 // Package laravel adapts JWT verification to the official Laravel Go request guard.
-// Experimental compatibility target: go.laravel.com v0.3.0.
+// Experimental compatibility target: go.laravel.com v0.2.0; v0.3.0 is a separate candidate.
 package laravel
 
 import (
@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	jwt "github.com/abdulsalamalkhatib96/laravel-go-jwt"
-	"go.laravel.com/auth"
 	"go.laravel.com/web"
 )
 
@@ -33,11 +32,6 @@ func Guard[T any](service *jwt.Service,resolver jwt.SubjectResolver[T]) func(*we
 		}
 		return user,nil
 	}
-}
-
-// Middleware is the native Via middleware, not a parallel authentication system.
-func Middleware[T auth.Authenticatable](service *jwt.Service,resolver jwt.SubjectResolver[T]) web.Middleware{
-	return auth.Via(Guard(service,resolver))
 }
 
 func unavailable()error{
