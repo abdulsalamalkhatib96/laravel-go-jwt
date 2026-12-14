@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -39,9 +38,15 @@ type JWKS struct {
 	client               *http.Client
 	mu                   sync.Mutex
 	keys                 map[string]crypto.PublicKey
+	blocked              map[string]struct{}
 	expires, lastAttempt time.Time
 	lastFailed           bool
-	inFlight             chan struct{}
+	inFlight             *jwksRefresh
+}
+
+type jwksRefresh struct {
+	done   chan struct{}
+	cancel context.CancelFunc
 }
 
 var _ KeySource = (*JWKS)(nil)
@@ -73,13 +78,53 @@ func NewJWKS(cfg JWKSConfig) (*JWKS, error) {
 	}
 	client := &http.Client{Transport: transport, Timeout: cfg.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &JWKS{cfg: cfg, client: client}, nil
+	return &JWKS{cfg: cfg, client: client, blocked: make(map[string]struct{})}, nil
 }
 
 // CloseIdleConnections releases idle HTTP resources; callers own lifecycle.
 func (j *JWKS) CloseIdleConnections() { j.client.CloseIdleConnections() }
 
+// Invalidate discards cached keys and cancels any in-flight fetch. A fetch
+// started before invalidation cannot repopulate the cache. Invoke on each
+// process; it is not a distributed revocation mechanism.
+func (j *JWKS) Invalidate() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.keys = nil
+	j.expires = time.Time{}
+	j.lastAttempt = time.Time{}
+	j.lastFailed = false
+	if f := j.inFlight; f != nil {
+		j.inFlight = nil
+		f.cancel()
+		close(f.done)
+	}
+}
+
+// BlockKey permanently rejects a compromised kid in this source, even if the
+// upstream endpoint still publishes it. Use a new source to intentionally
+// reset the blocklist after operational review. Call on all instances.
+func (j *JWKS) BlockKey(kid string) error {
+	if j == nil || j.client == nil || !identifier(kid, 128) {
+		return ErrConfig
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.blocked[kid]; ok {
+		return nil
+	}
+	if len(j.blocked) >= 128 {
+		return ErrConfig
+	}
+	j.blocked[kid] = struct{}{}
+	delete(j.keys, kid)
+	return nil
+}
+
 func (j *JWKS) Lookup(ctx context.Context, kid string) (crypto.PublicKey, error) {
+	if j == nil || j.client == nil {
+		return nil, ErrConfig
+	}
 	if !identifier(kid, 128) {
 		return nil, ErrUnknownKey
 	}
@@ -88,6 +133,10 @@ func (j *JWKS) Lookup(ctx context.Context, kid string) (crypto.PublicKey, error)
 			return nil, err
 		}
 		j.mu.Lock()
+		if _, blocked := j.blocked[kid]; blocked {
+			j.mu.Unlock()
+			return nil, ErrUnknownKey
+		}
 		now := time.Now()
 		key, found := j.keys[kid]
 		fresh := now.Before(j.expires)
@@ -95,56 +144,56 @@ func (j *JWKS) Lookup(ctx context.Context, kid string) (crypto.PublicKey, error)
 			j.mu.Unlock()
 			return clonePublic(key), nil
 		}
-		if wait := j.inFlight; wait != nil {
-			j.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-wait:
-				continue
+		f := j.inFlight
+		if f == nil {
+			if !j.lastAttempt.IsZero() && now.Sub(j.lastAttempt) < j.cfg.MinRefreshInterval {
+				failed := j.lastFailed
+				stale := found && failed && now.Before(j.expires.Add(j.cfg.MaxStale))
+				j.mu.Unlock()
+				if stale {
+					return clonePublic(key), nil
+				}
+				if failed || !fresh {
+					return nil, ErrUnavailable
+				}
+				return nil, ErrUnknownKey
 			}
+			// The shared fetch has an independent, bounded lifetime. A canceled
+			// waiter must never cancel the refresh for other callers.
+			fetchCtx, cancel := context.WithTimeout(context.Background(), j.cfg.Timeout)
+			f = &jwksRefresh{done: make(chan struct{}), cancel: cancel}
+			j.inFlight = f
+			go j.refresh(fetchCtx, f)
 		}
-		if !j.lastAttempt.IsZero() && now.Sub(j.lastAttempt) < j.cfg.MinRefreshInterval {
-			failed := j.lastFailed
-			stale := found && failed && now.Before(j.expires.Add(j.cfg.MaxStale))
-			j.mu.Unlock()
-			if stale {
-				return clonePublic(key), nil
-			}
-			if failed || !fresh {
-				return nil, ErrUnavailable
-			}
-			return nil, ErrUnknownKey
-		}
-		j.inFlight = make(chan struct{})
-		j.lastAttempt = now
 		j.mu.Unlock()
-		keys, err := j.fetch(ctx)
-		j.mu.Lock()
-		j.lastFailed = err != nil
-		if err == nil {
-			j.keys = keys
-			j.expires = time.Now().Add(j.cfg.CacheTTL)
-		}
-		close(j.inFlight)
-		j.inFlight = nil
-		key, found = j.keys[kid]
-		stale := found && time.Now().Before(j.expires.Add(j.cfg.MaxStale))
-		j.mu.Unlock()
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-f.done:
+			// Re-read under the mutex; invalidation may have replaced the call.
 		}
-		if err != nil {
-			if stale {
-				return clonePublic(key), nil
-			}
-			return nil, ErrUnavailable
-		}
-		if !found {
-			return nil, ErrUnknownKey
-		}
-		return clonePublic(key), nil
 	}
+}
+
+func (j *JWKS) refresh(ctx context.Context, f *jwksRefresh) {
+	defer f.cancel()
+	keys, err := j.fetch(ctx)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.inFlight != f {
+		return
+	}
+	j.lastAttempt = time.Now()
+	j.lastFailed = err != nil
+	if err == nil {
+		for kid := range j.blocked {
+			delete(keys, kid)
+		}
+		j.keys = keys
+		j.expires = j.lastAttempt.Add(j.cfg.CacheTTL)
+	}
+	j.inFlight = nil
+	close(f.done)
 }
 
 func (j *JWKS) fetch(ctx context.Context) (map[string]crypto.PublicKey, error) {
@@ -186,7 +235,7 @@ func parseJWKS(data []byte, algorithm string) (map[string]crypto.PublicKey, erro
 		return nil, ErrUnavailable
 	}
 	list, ok := doc["keys"].([]any)
-	if !ok || len(list) == 0 || len(list) > 64 {
+	if !ok || len(list) > 64 {
 		return nil, ErrUnavailable
 	}
 	keys := map[string]crypto.PublicKey{}
@@ -266,8 +315,7 @@ func parseJWKS(data []byte, algorithm string) (map[string]crypto.PublicKey, erro
 		}
 		keys[kid] = key
 	}
-	if len(keys) == 0 {
-		return nil, errors.New("jwt: JWKS contains no usable verification key")
-	}
+	// An authentic empty key set is a withdrawal, not a transient outage.
+	// Replacing the cache prevents stale fallback to withdrawn keys.
 	return keys, nil
 }
