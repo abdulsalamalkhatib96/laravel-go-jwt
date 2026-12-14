@@ -1,5 +1,5 @@
 # laravel-go-jwt
 
-JWT authentication and rotating refresh sessions for official Laravel Go.
+Secure JWT authentication and rotating refresh sessions for official Laravel Go.
 
-**Development repository — not released or production-certified.** See the implementation and compatibility notes as they are added.
+Development snapshot; not released or production-certified. Core uses golang-jwt/jwt/v5. Further integration and verification are required.
