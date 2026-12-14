@@ -15,7 +15,10 @@ import (
 //go:embed migrations/001_postgres.sql
 var migration string
 
-type Postgres struct{ db *sql.DB }
+type Postgres struct {
+	db      *sql.DB
+	timeout time.Duration
+}
 
 var _ jwt.Store = (*Postgres)(nil)
 
@@ -23,12 +26,17 @@ func NewPostgres(db *sql.DB) (*Postgres, error) {
 	if db == nil {
 		return nil, jwt.ErrConfig
 	}
-	return &Postgres{db: db}, nil
+	return &Postgres{db: db, timeout: 10 * time.Second}, nil
 }
 
 // Migration returns the initial SQL migration. Apply exactly once using the
 // application's migration ledger. Do not execute concurrently at startup.
 func Migration() string { return migration }
+
+// bounded also protects direct Store callers who forgot a deadline.
+func (p *Postgres) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, p.timeout)
+}
 
 func (p *Postgres) begin(ctx context.Context) (*sql.Tx, error) {
 	return p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -48,6 +56,8 @@ func insertToken(ctx context.Context, tx *sql.Tx, token jwt.RefreshToken) error 
 }
 
 func (p *Postgres) Create(ctx context.Context, session jwt.Session, token jwt.RefreshToken) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	if token.SessionID != session.ID || len(session.ProfileID) != 64 {
 		return jwt.ErrConfig
 	}
@@ -67,7 +77,28 @@ func (p *Postgres) Create(ctx context.Context, session jwt.Session, token jwt.Re
 	return commit(tx)
 }
 
+func (p *Postgres) LookupRefresh(ctx context.Context, profile string, hash [32]byte) (jwt.Session, error) {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
+	var session jwt.Session
+	var revoked sql.NullTime
+	err := p.db.QueryRowContext(ctx, "SELECT s.id,s.subject,s.profile_id,s.issued_at,s.absolute_expires_at,s.revoked_at,s.version FROM jwt_sessions s JOIN jwt_refresh_tokens t ON t.session_id=s.id WHERE t.token_hash=$1 AND s.profile_id=$2", hash[:], profile).
+		Scan(&session.ID, &session.Subject, &session.ProfileID, &session.IssuedAt, &session.AbsoluteExpiresAt, &revoked, &session.Version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return jwt.Session{}, jwt.ErrInvalid
+	}
+	if err != nil {
+		return jwt.Session{}, err
+	}
+	if revoked.Valid {
+		session.RevokedAt = &revoked.Time
+	}
+	return session, nil
+}
+
 func (p *Postgres) Rotate(ctx context.Context, profile string, hash [32]byte, clock func() time.Time, next func(jwt.Session, time.Time) (jwt.RefreshToken, error)) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	tx, err := p.begin(ctx)
 	if err != nil {
 		return err
@@ -151,42 +182,74 @@ func (p *Postgres) Rotate(ctx context.Context, profile string, hash [32]byte, cl
 }
 
 // Revoke is idempotent. The session row is the authoritative family revocation.
-func (p *Postgres) Revoke(ctx context.Context, profile, sid string, now time.Time) error {
+func (p *Postgres) Revoke(ctx context.Context, profile, sid, subject string, now time.Time) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	tx, err := p.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, "UPDATE jwt_sessions SET revoked_at=$2,version=version+1 WHERE id=$1 AND revoked_at IS NULL AND profile_id=$3", sid, now.UTC(), profile)
+	_, err = tx.ExecContext(ctx, "UPDATE jwt_sessions SET revoked_at=$2,version=version+1 WHERE id=$1 AND revoked_at IS NULL AND profile_id=$3 AND ($4='' OR subject=$4)", sid, now.UTC(), profile, subject)
 	if err != nil {
 		return err
 	}
 	return commit(tx)
 }
 
-func (p *Postgres) Check(ctx context.Context, profile, sid, subject string, now time.Time) error {
+func (p *Postgres) RevokeSubject(ctx context.Context, profile, subject string, now time.Time) (int64, error) {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
+	if subject == "" {
+		return 0, jwt.ErrConfig
+	}
+	tx, err := p.begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// A deterministic lock order avoids overlapping bulk revocation deadlocks.
+	r, err := tx.ExecContext(ctx, "WITH locked AS MATERIALIZED (SELECT id FROM jwt_sessions WHERE profile_id=$1 AND subject=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE) UPDATE jwt_sessions s SET revoked_at=$3,version=s.version+1 FROM locked l WHERE s.id=l.id", profile, subject, now.UTC())
+	if err != nil {
+		return 0, err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := commit(tx); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (p *Postgres) Check(ctx context.Context, profile, sid, subject string, clock func() time.Time) (time.Time, error) {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	var actual string
 	var expiry time.Time
 	var revoked sql.NullTime
 	err := p.db.QueryRowContext(ctx, "SELECT subject,absolute_expires_at,revoked_at FROM jwt_sessions WHERE id=$1 AND profile_id=$2", sid, profile).Scan(&actual, &expiry, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
-		return jwt.ErrRevoked
+		return time.Time{}, jwt.ErrRevoked
 	}
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if revoked.Valid || actual != subject {
-		return jwt.ErrRevoked
+		return time.Time{}, jwt.ErrRevoked
 	}
-	if !now.Before(expiry) {
-		return jwt.ErrExpired
+	if !clock().Before(expiry) {
+		return time.Time{}, jwt.ErrExpired
 	}
-	return nil
+	return expiry, nil
 }
 
 // Purge removes only expired families, preserving replay evidence until expiry.
 // Multiple workers may purge concurrently; batches count families, not tokens.
 func (p *Postgres) Purge(ctx context.Context, now time.Time, batch int) (int64, error) {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	if batch < 1 || batch > 1000 {
 		return 0, jwt.ErrConfig
 	}

@@ -203,7 +203,7 @@ func New(cfg Config, opts ...Option) (*Service, error) {
 		}
 	}
 	if nilLike(s.keys) || (cfg.RevocationMode == Online && nilLike(s.store)) ||
-		(s.store != nil && cfg.TrustProfileID == "") ||
+		((s.store != nil || s.signer != nil) && cfg.TrustProfileID == "") ||
 		(s.store != nil && s.signer != nil && (nilLike(s.validator) || !cfg.RequireSessionID)) {
 		return nil, ErrConfig
 	}

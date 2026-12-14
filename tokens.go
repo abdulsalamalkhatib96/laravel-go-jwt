@@ -124,6 +124,7 @@ func (s *Service) signPrepared(ctx context.Context, subject, sid string, now, li
 	var token *jose.Token
 	c := jose.MapClaims{"iss": s.cfg.Issuer, "aud": []string{s.cfg.Audience}, "sub": subject,
 		"jti": id, "sid": sid, "iat": now.Unix(), "nbf": now.Unix(), "exp": exp.Unix()}
+	c[profileClaim] = s.profile
 	if s.cfg.Algorithm == "RS256" {
 		token = jose.NewWithClaims(jose.SigningMethodRS256, c)
 	} else {
@@ -245,7 +246,16 @@ func (s *Service) CheckFresh(ctx context.Context, c Claims) error {
 	return nil
 }
 
+const profileClaim = "urn:laravel-go-jwt:profile"
+
 func (s *Service) claims(m map[string]any, now time.Time) (Claims, error) {
+	if value, exists := m[profileClaim]; s.cfg.TrustProfileID != "" {
+		if value != s.profile {
+			return Claims{}, ErrInvalid
+		}
+	} else if exists {
+		return Claims{}, ErrInvalid
+	}
 	c := Claims{}
 	c.Subject, _ = m["sub"].(string)
 	c.Issuer, _ = m["iss"].(string)
