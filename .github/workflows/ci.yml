@@ -21,13 +21,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: go.sum
+          check-latest: true
       - run: go version
       - name: Normalize development checkout for diagnostic build
         run: |
@@ -43,7 +44,7 @@ jobs:
         run: go test -run '^$' -fuzz '^FuzzVerify$' -fuzztime=60s .
       - name: Fuzz hostile JWKS documents
         if: runner.os == 'Linux'
-        run: go test -run '^
+        run: go test -run '^$' -fuzz '^FuzzJWKSParser$' -fuzztime=60s .
       - name: Vulnerability scan
         if: runner.os == 'Linux' && matrix.go == '~1.27.5'
         run: |
@@ -53,7 +54,6 @@ jobs:
         if: always()
         shell: bash
         run: |
-          # Print normalization diff for review; never auto-push from CI.
           git diff --stat
           git diff -- '*.go' go.mod go.sum
           git diff --exit-code
@@ -80,12 +80,13 @@ jobs:
     env:
       JWT_TEST_DATABASE_URL: postgres://jwt_test:jwt_test_fixture@localhost:5432/jwt_test?sslmode=disable
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
         with:
           go-version: '~1.27.5'
+          check-latest: true
       - run: go mod tidy
       - run: go test -tags=integration -race -count=1 ./integration
   framework-candidate:
@@ -93,130 +94,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
         with:
           go-version: '~1.27.5'
-      - run: go get go.laravel.com@v0.3.0
-      - run: go mod tidy
-      - run: go test -race -count=1 ./laravel ./examples/laravel
- -fuzz '^FuzzJWKSParser
-      - name: Vulnerability scan
-        if: runner.os == 'Linux' && matrix.go == '~1.27.5'
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          govulncheck ./...
-      - name: Formatting and module consistency gate
-        if: always()
-        shell: bash
-        run: |
-          # Print normalization diff for review; never auto-push from CI.
-          git diff --stat
-          git diff -- '*.go' go.mod go.sum
-          git diff --exit-code
-          test -z "$(gofmt -l $(git ls-files '*.go'))"
-          go mod tidy -diff
-  postgres:
-    name: PostgreSQL transaction integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16.6
-        env:
-          POSTGRES_DB: jwt_test
-          POSTGRES_USER: jwt_test
-          POSTGRES_PASSWORD: jwt_test_fixture
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U jwt_test -d jwt_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 15
-    env:
-      JWT_TEST_DATABASE_URL: postgres://jwt_test:jwt_test_fixture@localhost:5432/jwt_test?sslmode=disable
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
-        with:
-          go-version: '~1.27.5'
-      - run: go mod tidy
-      - run: go test -tags=integration -race -count=1 ./integration
-  framework-candidate:
-    name: Laravel Go v0.3.0 compatibility candidate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
-        with:
-          go-version: '~1.27.5'
-      - run: go get go.laravel.com@v0.3.0
-      - run: go mod tidy
-      - run: go test -race -count=1 ./laravel ./examples/laravel
- -fuzztime=60s .
-      - name: Vulnerability scan
-        if: runner.os == 'Linux' && matrix.go == '~1.27.5'
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          govulncheck ./...
-      - name: Formatting and module consistency gate
-        if: always()
-        shell: bash
-        run: |
-          # Print normalization diff for review; never auto-push from CI.
-          git diff --stat
-          git diff -- '*.go' go.mod go.sum
-          git diff --exit-code
-          test -z "$(gofmt -l $(git ls-files '*.go'))"
-          go mod tidy -diff
-  postgres:
-    name: PostgreSQL transaction integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16.6
-        env:
-          POSTGRES_DB: jwt_test
-          POSTGRES_USER: jwt_test
-          POSTGRES_PASSWORD: jwt_test_fixture
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U jwt_test -d jwt_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 15
-    env:
-      JWT_TEST_DATABASE_URL: postgres://jwt_test:jwt_test_fixture@localhost:5432/jwt_test?sslmode=disable
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
-        with:
-          go-version: '~1.27.5'
-      - run: go mod tidy
-      - run: go test -tags=integration -race -count=1 ./integration
-  framework-candidate:
-    name: Laravel Go v0.3.0 compatibility candidate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
-        with:
-          go-version: '~1.27.5'
+          check-latest: true
       - run: go get go.laravel.com@v0.3.0
       - run: go mod tidy
       - run: go test -race -count=1 ./laravel ./examples/laravel
