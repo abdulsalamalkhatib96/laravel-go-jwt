@@ -20,3 +20,20 @@ Publish no tags until all required evidence is captured, exact module manifests 
 See security-hardening.md for the 14-item remediation map. The security changes are deliberately pre-release: old local tokens and the old Store/Option contracts are incompatible. Reauthentication, updated application integration and review of the credential-change ordering are required.
 
 Do not publish or label production-ready based on passing CI alone. Confirm current govulncheck, CodeQL results, secret scanning, real PostgreSQL/guard tests, race detection, fuzz results, consistent manifests and formatting; independent review and explicit release approval remain necessary.
+
+## Session lifecycle rehearsal
+
+The PostgreSQL integration job creates an isolated schema and two independent connection pools. Eight workers exercise 240 synthetic sessions from issue through rotation, cross-pool verification, owner-scoped revocation and an online post-revocation check. Every session must be revoked and every pair of refresh records retained. The log reports the 95th percentile for the complete sequence. Race instrumentation, synthetic identities and loopback transport make this a regression check only. No session or token values are logged by the workload.
+
+## Direct dependency inventory
+
+The LICENSE files in the pinned direct modules were inspected at the versions in go.mod. Retain the upstream notices in distributed software. Review the complete dependency graph and application notices again on upgrade.
+
+| Module | Version | License in module |
+| --- | --- | --- |
+| filippo.io/edwards25519 | v1.2.0 | BSD 3-Clause |
+| github.com/golang-jwt/jwt/v5 | v5.4.0 | MIT |
+| github.com/jackc/pgx/v5 | v5.12.0 | MIT |
+| go.laravel.com | v0.3.0 | MIT |
+
+This inventory covers direct dependencies. Independent security review and release approval remain required.
