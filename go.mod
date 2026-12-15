@@ -6,7 +6,7 @@ require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pgx/v5 v5.12.0
-	go.laravel.com v0.2.0
+	go.laravel.com v0.3.0
 )
 
 require (

@@ -2,7 +2,7 @@
 
 JWT access tokens, rotating refresh-token families and a native request guard for **official Laravel Go**.
 
-**Development snapshot. Not production-certified; no tagged release yet.** The framework adapter targets go.laravel.com v0.2.0 (Go 1.27.5+); v0.3.0 is a compatibility candidate. See [COMPATIBILITY.md](COMPATIBILITY.md) and [SECURITY.md](SECURITY.md).
+**Development snapshot. Not production-certified; no tagged release yet.** The framework adapter targets go.laravel.com v0.3.0 (Go 1.27.5+). See [COMPATIBILITY.md](COMPATIBILITY.md) and [SECURITY.md](SECURITY.md).
 
 ## What is implemented in source
 

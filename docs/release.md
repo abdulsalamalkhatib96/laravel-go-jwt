@@ -11,7 +11,7 @@ Initial gap report: the target public repository had size zero and no branches. 
 
 Known limits: no Redis JTI denylist, no MySQL or SQLite store; no automatic login routes; no built-in password hashing, OAuth server or OIDC provider. Only PostgreSQL is targeted for refresh persistence. The Laravel Go beta adapter remains experimental.
 
-Validation environment: the local runner reports go1.23.2, but the framework requires go1.27; Go proxy DNS lookup fails. Consequently local compile/test/race/vulnerability/benchmark results are not available. GitHub CI is configured; inspect actual run status. No fabricated benchmark numbers. Run BenchmarkVerify with -benchmem on documented hardware; collect SQL latency under a reproducible integration workload before publishing measurements.
+Baseline CI evidence is in [COMPATIBILITY.md](../COMPATIBILITY.md). Check the latest push results for the exact candidate. Record throughput and SQL latency on representative infrastructure before making performance claims.
 
 Publish no tags until all required evidence is captured, exact module manifests normalized and checked, license/dependency review and owner approval obtained. Document upgrades and migration rollback/forward strategy. Verify clean consumer resolution using a tagged version after approval.
 
