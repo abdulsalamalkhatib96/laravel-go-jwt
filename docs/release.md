@@ -33,7 +33,17 @@ The LICENSE files in the pinned direct modules were inspected at the versions in
 | --- | --- | --- |
 | filippo.io/edwards25519 | v1.2.0 | BSD 3-Clause |
 | github.com/golang-jwt/jwt/v5 | v5.4.0 | MIT |
-| github.com/jackc/pgx/v5 | v5.12.0 | MIT |
+| github.com/jackc/pgx/v5 | v5.13.0 | MIT |
 | go.laravel.com | v0.3.0 | MIT |
 
 This inventory covers direct dependencies. Independent security review and release approval remain required.
+
+## PostgreSQL driver upgrade
+
+The purge command and PostgreSQL integration tests now use pgx v5.13.0.
+The session store still accepts an application-supplied database/sql handle.
+If you use file-backed PostgreSQL client certificates, test rotation before
+rollout. New connections can reread the configured certificate and key, so
+the service account needs continued read access. Keep these paths under
+trusted control and verify that both files rotate together. See the
+[pgx change notes](https://github.com/jackc/pgx/blob/v5.13.0/CHANGELOG.md).
