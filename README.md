@@ -26,21 +26,36 @@ No password or login implementation is provided. Stateful signing requires a tru
 
 ## Core
 
+**Choose the revocation mode explicitly.** The default is ExpiryOnly. Revoking
+a refresh family in that mode leaves previously issued access tokens valid
+until expiry. Use Online for session-backed requests that must enforce logout.
+The snippets below assume a handler that returns an error to the application.
+
     pub, priv, err := ed25519.GenerateKey(rand.Reader)
-    // Handle err; for production load persistent keys from a secure key store.
+    if err != nil { return err } // Load persistent keys in production.
     cfg := jwt.DefaultConfig("https://auth.example", "my-api")
     cfg.TrustProfileID = "my-api-production"
     cfg.ActiveKID = "key-2026"
     cfg.RevocationMode = jwt.Online
     keys, err := jwt.NewKeyring(cfg.Algorithm, map[string]crypto.PublicKey{"key-2026": pub})
-    // Handle err.
+    if err != nil { return err }
     service, err := jwt.New(cfg, jwt.WithKeys(keys), jwt.WithSigner(priv), jwt.WithStore(postgresStore), jwt.WithSubjectValidator(accountStatusValidator))
-    // Handle err.
+    if err != nil { return err }
     pair, err := service.IssuePair(ctx, authenticatedUserID)
-    claims, err := service.Verify(ctx, pair.AccessToken)
-    next, err := service.Rotate(ctx, pair.RefreshToken)
-    err = service.RevokeSessionForSubject(ctx, claims.Subject, claims.SessionID)
-    // Serialize next.Response() explicitly when returning a token endpoint response.
+    if err != nil { return err }
+    // Return pair.Response() only to the authenticated caller.
+
+On the refresh endpoint, rotate once and return the replacement only on success.
+
+    next, err := service.Rotate(ctx, presentedRefreshToken)
+    if err != nil { return err }
+    // Return next.Response() over the authenticated transport.
+
+On logout, verify the caller and revoke the corresponding session.
+
+    claims, err := service.Verify(ctx, presentedAccessToken)
+    if err != nil { return err }
+    return service.RevokeSessionForSubject(ctx, claims.Subject, claims.SessionID)
 
 See [examples/basic](examples/basic/main.go) for a complete development example. For access-only issuance select expiry-only and use IssueAccess. Verification-only requires no signer or refresh store unless online revocation is configured.
 

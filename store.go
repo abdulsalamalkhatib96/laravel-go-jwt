@@ -24,7 +24,9 @@ type RefreshToken struct {
 }
 
 // Store implements atomic, profile-scoped session operations. LookupRefresh
-// is a non-locking identity lookup, not authorization. Rotate MUST re-read the
+// is a non-locking identity lookup. For an already consumed hash it should
+// return ErrRefreshConsumed after checking the profile, to skip external
+// dependencies and immediately obtain a locked decision. Rotate MUST re-read the
 // family and presented token under locks (family first), using the supplied
 // clock after locking. A replay revokes the family and commits before returning
 // ErrReplay, even when the caller's successor callback would fail. The callback
@@ -129,6 +131,17 @@ func (s *Service) Rotate(ctx context.Context, raw string) (Pair, error) {
 	// Do all external work before acquiring a transaction/family lock. The
 	// store rechecks state and the callback compares the locked identity.
 	observed, err := s.store.LookupRefresh(ctx, s.profile, h)
+	if errors.Is(err, ErrRefreshConsumed) {
+		// Preflight cannot revoke or authorize a session. Never issue a pair
+		// if the locked row disagrees with the consumed hint.
+		err = s.store.Rotate(ctx, s.profile, h, s.now, func(Session, time.Time) (RefreshToken, error) {
+			return RefreshToken{}, ErrInvalid
+		})
+		if err == nil {
+			return Pair{}, ErrUnavailable
+		}
+		return Pair{}, storeError(err)
+	}
 	if err != nil {
 		return Pair{}, storeError(err)
 	}

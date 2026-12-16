@@ -99,3 +99,66 @@ func TestExpiryAfterRevocationStoreReturns(t *testing.T) {
 		t.Fatal("access accepted after store latency crossed expiry", err)
 	}
 }
+
+func TestReplaySkipsUnavailableSubject(t *testing.T) {
+	ctx := t.Context()
+	st := memory.New()
+	_, cfg, priv, ring, now := fixture(t, "EdDSA", nil)
+	cfg.RevocationMode = jwt.Online
+	blocked := false
+	svc, err := jwt.New(cfg, jwt.WithStore(st), jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithClock(func() time.Time { return *now }), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(ctx context.Context, _ string) error {
+		if blocked {
+			t.Error("known replay called external validator")
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := svc.IssuePair(ctx, "subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := svc.Rotate(ctx, original.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked = true
+	brief, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if _, err = svc.Rotate(brief, original.RefreshToken); !errors.Is(err, jwt.ErrReplay) {
+		t.Errorf("replay: %v", err)
+	}
+	blocked = false
+	if _, err = svc.Verify(ctx, current.AccessToken); !errors.Is(err, jwt.ErrRevoked) {
+		t.Errorf("still active: %v", err)
+	}
+}
+
+type unknownRotation struct {
+	jwt.Store
+	attempts int
+}
+
+func (s *unknownRotation) Rotate(ctx context.Context, profile string, h [32]byte, clock func() time.Time, next func(jwt.Session, time.Time) (jwt.RefreshToken, error)) error {
+	s.attempts++
+	if err := s.Store.Rotate(ctx, profile, h, clock, next); err != nil {
+		return err
+	}
+	return jwt.ErrCommitUnknown
+}
+
+func TestAmbiguousCommitDiscardsPairWithoutRetry(t *testing.T) {
+	st := &unknownRotation{Store: memory.New()}
+	svc, _, _, _, _ := fixture(t, "EdDSA", st)
+	original, err := svc.IssuePair(t.Context(), "subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := svc.Rotate(t.Context(), original.RefreshToken)
+	if !errors.Is(err, jwt.ErrCommitUnknown) || st.attempts != 1 || out.AccessToken != "" || out.RefreshToken != "" {
+		t.Fatalf("ambiguous result: err=%v attempts=%d", err, st.attempts)
+	}
+}

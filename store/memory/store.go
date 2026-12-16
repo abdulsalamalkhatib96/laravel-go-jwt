@@ -70,6 +70,9 @@ func (s *Store) LookupRefresh(ctx context.Context, profile string, hash [32]byte
 	if !ok || session.ProfileID != profile {
 		return jwt.Session{}, jwt.ErrInvalid
 	}
+	if token.ConsumedAt != nil {
+		return jwt.Session{}, jwt.ErrRefreshConsumed
+	}
 	if session.RevokedAt != nil {
 		at := *session.RevokedAt
 		session.RevokedAt = &at

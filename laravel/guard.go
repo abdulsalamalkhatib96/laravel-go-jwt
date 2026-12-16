@@ -1,5 +1,5 @@
 // Package laravel adapts JWT verification to the official Laravel Go request guard.
-// Experimental compatibility target: go.laravel.com v0.2.0; v0.3.0 is a separate candidate.
+// Experimental compatibility target: go.laravel.com v0.3.0. CI also exercises v0.2.0.
 package laravel
 
 import (

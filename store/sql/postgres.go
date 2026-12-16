@@ -82,13 +82,17 @@ func (p *Postgres) LookupRefresh(ctx context.Context, profile string, hash [32]b
 	defer cancel()
 	var session jwt.Session
 	var revoked sql.NullTime
-	err := p.db.QueryRowContext(ctx, "SELECT s.id,s.subject,s.profile_id,s.issued_at,s.absolute_expires_at,s.revoked_at,s.version FROM jwt_sessions s JOIN jwt_refresh_tokens t ON t.session_id=s.id WHERE t.token_hash=$1 AND s.profile_id=$2", hash[:], profile).
-		Scan(&session.ID, &session.Subject, &session.ProfileID, &session.IssuedAt, &session.AbsoluteExpiresAt, &revoked, &session.Version)
+	var consumed bool
+	err := p.db.QueryRowContext(ctx, "SELECT s.id,s.subject,s.profile_id,s.issued_at,s.absolute_expires_at,s.revoked_at,s.version,t.consumed_at IS NOT NULL FROM jwt_sessions s JOIN jwt_refresh_tokens t ON t.session_id=s.id WHERE t.token_hash=$1 AND s.profile_id=$2", hash[:], profile).
+		Scan(&session.ID, &session.Subject, &session.ProfileID, &session.IssuedAt, &session.AbsoluteExpiresAt, &revoked, &session.Version, &consumed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return jwt.Session{}, jwt.ErrInvalid
 	}
 	if err != nil {
 		return jwt.Session{}, err
+	}
+	if consumed {
+		return jwt.Session{}, jwt.ErrRefreshConsumed
 	}
 	if revoked.Valid {
 		session.RevokedAt = &revoked.Time

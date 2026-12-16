@@ -100,6 +100,38 @@ func TestPostgresSessionLifecycle(t *testing.T) {
 	if sessions != len(elapsed) || revoked != sessions || rotations != 2*sessions {
 		t.Fatal("unexpected session or history counts", sessions, revoked, rotations)
 	}
+	var linked int
+	if err := db.QueryRowContext(ctx, `SELECT count(DISTINCT s.id)
+ FROM jwt_sessions s
+ JOIN jwt_refresh_tokens first_token ON first_token.session_id=s.id
+ JOIN jwt_refresh_tokens replacement ON replacement.session_id=s.id AND replacement.id=first_token.replaced_by
+ WHERE first_token.consumed_at IS NOT NULL AND replacement.consumed_at IS NULL AND replacement.replaced_by IS NULL`).Scan(&linked); err != nil {
+		t.Fatal(err)
+	}
+	if linked != sessions {
+		t.Fatalf("linked session count %d, expected %d", linked, sessions)
+	}
+	tested, err := left.IssuePair(ctx, "replay-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	successor, err := right.Rotate(ctx, tested.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := jwt.New(cfg, jwt.WithKeys(ring), jwt.WithSigner(priv), jwt.WithStore(first), jwt.WithSubjectValidator(jwt.SubjectValidatorFunc(func(context.Context, string) error {
+		t.Error("known replay reached the validator")
+		return jwt.ErrUnavailable
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = blocked.Rotate(ctx, tested.RefreshToken); !errors.Is(err, jwt.ErrReplay) {
+		t.Fatalf("expected durable replay: %v", err)
+	}
+	if _, err = right.Verify(ctx, successor.AccessToken); !errors.Is(err, jwt.ErrRevoked) {
+		t.Fatalf("successor still active: %v", err)
+	}
 	slices.Sort(elapsed)
 	t.Logf("online sessions=%d workers=%d p95=%s lifecycles_per_second=%.1f", sessions, workers, elapsed[(sessions*95+99)/100-1], float64(sessions)/wall.Seconds())
 }

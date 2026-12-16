@@ -22,8 +22,18 @@ For static keys build a new immutable keyring and service with both old/new publ
 
 ## Hardened boundary
 
-Before rotation, perform a non-locking lookup of the family identity and validate the active subject and signing key outside the transaction. Under the session/token locks, recheck the profile and identity, expiry, revocation, replay, and quota. Only local signing and token generation run under the lock. A consumed-token replay commits revocation even if preflight signer lookup failed. No token is returned before commit.
+Before rotation, perform a non-locking lookup of the family identity and validate the active subject and signing key outside the transaction. Under the session/token locks, recheck the profile and identity, expiry, revocation, replay, and quota. Only local signing and token generation run under the lock. When the locked transaction completes, a consumed-token replay commits revocation even if preflight signer lookup failed. No token is returned before commit.
 
 The signed local profile/policy claim and persisted profile digest prevent cross-profile and policy-downgrade acceptance. Password reset/account suspension must update the authoritative account policy and revoke sessions by subject in each profile. Cross-database atomicity remains an application responsibility.
 
 Online checks return the family's absolute expiry; Verify and the native guard recheck expiry after potentially slow dependencies. User-facing revocation atomically filters by subject and profile. Privileged cleanup preserves replay hashes until family expiry.
+
+When the built-in memory or PostgreSQL store sees an already consumed
+refresh token for this profile, LookupRefresh returns ErrRefreshConsumed.
+The service skips subject and signer preflight and rechecks under the
+normal rotation locks. Only that transaction can return ErrReplay after
+committed revocation. This avoids relying on the availability of external
+services for known replays. A canceled caller, database failure or token
+consumed concurrently during preflight can still prevent a locked decision.
+Do not treat those outcomes as evidence of revocation. Custom stores should
+implement the same hint and must always perform the locked recheck.
