@@ -2,7 +2,7 @@
 
 JWT access tokens, rotating refresh-token families and a native request guard for **official Laravel Go**.
 
-**Development snapshot. Not production-certified; no tagged release yet.** The framework adapter targets go.laravel.com v0.3.0 (Go 1.27.5+). See [COMPATIBILITY.md](COMPATIBILITY.md) and [SECURITY.md](SECURITY.md).
+**v0.3.0-alpha.1 — Evaluation only.** Independent review is pending. Do not deploy this alpha in production. The framework adapter targets go.laravel.com v0.3.0 (Go 1.27.5+). See [COMPATIBILITY.md](COMPATIBILITY.md) and [SECURITY.md](SECURITY.md).
 
 ## What is implemented in source
 
@@ -14,7 +14,15 @@ JWT access tokens, rotating refresh-token families and a native request guard fo
 - Native auth.Via adapter with active-user resolver and generic 401/503 behavior.
 - Unit, fuzz, Laravel and real PostgreSQL integration test source, and CI. Test results must be checked before use.
 
-## Development installation
+## Alpha installation
+
+```sh
+go get github.com/abdulsalamalkhatib96/laravel-go-jwt@v0.3.0-alpha.1
+```
+
+See the [upgrade notes](docs/current-release.md) before migrating from an earlier snapshot.
+
+## Local development
 
 Clone this repository and use Go 1.27.5 or a newer supported patch. Do not depend on an unreviewed development commit in production.
 

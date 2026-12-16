@@ -8,7 +8,7 @@
 | PostgreSQL | 16 (CI service) | Two-pool integration passed in the linked baseline run. Recheck the current SHA before release. |
 | Platforms | Linux, macOS | CI targets both; supported only after successful runs. |
 
-The security hardening changes the pre-release profile and Store contract; deploy only with forced reauthentication and a coordinated configuration update. No released compatibility claim.
+The security hardening changes the pre-release profile and Store contract; deploy only with forced reauthentication and a coordinated configuration update. The alpha has no compatibility guarantee.
 
 Upstream sources:
 - https://github.com/laravel/go-framework/blob/v0.2.0/go.mod

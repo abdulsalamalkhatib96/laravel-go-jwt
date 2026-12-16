@@ -104,3 +104,67 @@ jobs:
       - run: go get go.laravel.com@v0.2.0
       - run: go mod tidy
       - run: go test -race -count=1 ./laravel ./examples/laravel
+
+  publish-preview:
+    name: Publish v0.3.0-alpha.1 after verification
+    if: >-
+      github.repository == 'abdulsalamalkhatib96/laravel-go-jwt' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.before == '56c508612cc87ff46bbea64cad74af11688d9779' &&
+      github.event.head_commit.message == 'release: publish v0.3.0-alpha.1'
+    needs: [quality, postgres, framework-candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+      - name: Require successful CodeQL and secret checks on the same commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/security.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push"
+          for attempt in {1..70}; do
+            runs="$(gh api "$endpoint")"
+            if jq -e '.workflow_runs[0].conclusion == "success"' <<<"$runs" >/dev/null; then
+              id="$(jq -r '.workflow_runs[0].id' <<<"$runs")"
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" |
+                jq -e '[.jobs[] | select(.conclusion == "success") | .name] | contains(["codeql","secrets"])'
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - name: Publish the verified preview without moving existing tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="v0.3.0-alpha.1"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "56c508612cc87ff46bbea64cad74af11688d9779"
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git diff --exit-code HEAD^ HEAD -- '*.go'
+          grep -Fq "$version" docs/current-release.md
+          refs=()
+          for tag in "$version"; do
+            remote="$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)"
+            if [[ -n "$remote" ]]; then
+              test "$remote" = "$GITHUB_SHA"
+            else
+              refs+=("$GITHUB_SHA:refs/tags/$tag")
+            fi
+          done
+          if (( ${#refs[@]} )); then git push --atomic origin "${refs[@]}"; fi
+          if ! gh release view "$version" >/dev/null 2>&1; then
+            gh release create "$version" --verify-tag --prerelease --title "$version — JWT" --notes-file docs/current-release.md
+          fi
+          gh release view "$version" --json tagName,isPrerelease,isDraft |
+            jq -e --arg v "$version" '.tagName == $v and .isPrerelease and (.isDraft | not)'
