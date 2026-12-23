@@ -1,4 +1,16 @@
-# laravel-go-jwt
+# ![Laravel Go JWT • Token rotation and revocation](https://raw.githubusercontent.com/abdulsalamalkhatib96/abdulsalamalkhatib96/main/banners/jwt.png)
+
+[![Tagged v0.3.0-alpha.1](https://img.shields.io/badge/tag-v0.3.0--alpha.1-096879?style=flat-square)](https://github.com/abdulsalamalkhatib96/laravel-go-jwt/tree/v0.3.0-alpha.1)
+[![CI on main](https://github.com/abdulsalamalkhatib96/laravel-go-jwt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/abdulsalamalkhatib96/laravel-go-jwt/actions/workflows/ci.yml)
+[![License MIT](https://img.shields.io/badge/license-MIT-14324c?style=flat-square)](LICENSE)
+
+[Example](#core) · [All 14 packages](https://github.com/abdulsalamalkhatib96/abdulsalamalkhatib96/blob/main/PACKAGES.md) · [Releases](https://github.com/abdulsalamalkhatib96/laravel-go-jwt/releases) · [Issues](https://github.com/abdulsalamalkhatib96/laravel-go-jwt/issues)
+
+| Tagged version | Go module | Laravel Go target | Status |
+| --- | --- | --- | --- |
+| [v0.3.0-alpha.1](https://github.com/abdulsalamalkhatib96/laravel-go-jwt/tree/v0.3.0-alpha.1) | 1.27.5+ | v0.3.0 | Alpha · evaluation only |
+
+The table describes the tagged release. The current [main module](go.mod) pins Laravel Go **v0.4.0**. Use the tag above for the v0.3.0 examples below.
 
 JWT access tokens, rotating refresh-token families and a native request guard for **official Laravel Go**.
 
